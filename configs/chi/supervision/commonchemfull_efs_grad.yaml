@@ -1,0 +1,303 @@
+# @package supervision
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# GRADIENT (conservative-force) supervision: commonchemfull_efs_phase1.yaml with the forces / stress normalizer
+# blocks removed, nothing else changed. Paired with model.direct_forces=false, derive_heads_spec makes the stack kind
+# stacked_gradient_energy_force_stress.
+#   * the same K = 3 slots (omega_b97m_v, pbe, rpbe), the same datasets per slot, the same loss kinds and E / F / S
+#     coefficients (pbe 0.5 / 5 / 0.01, rpbe 1 / 2 / 0.01, omega_b97m_v 2 / 4 / 0.01);
+#   * the energy normalizer stays `arcsinh_atom` with the pre-training per-dataset mu_E / sigma_E and element references;
+#   * NO forces / stress normalizers: a gradient head predicts forces = -dE/dpos and stress = (1/V) dE/dstrain of the
+#     denormalised energy, i.e. in physical units, so the direct recipe's arcsinh_norm / mu_S tables are rejected
+#     (head_kinds.validate_gradient_loss_weight_spec). The force / stress losses are plain l2_norm on eV/A and eV/A^3.
+# Regenerate: copy commonchemfull_efs_phase1.yaml and delete every `normalizer:` block under `forces:` / `stress:`.
+groups:
+- name: omega_b97m_v
+  datasets:
+  - omol_biomolecules
+  - omol_metal_complexes
+  - omol_elytes
+  - omol_main_group
+  - omol_community
+  - omol_reactivity
+  - opoly26_train_fragmented
+  - opoly26_train_reactivity
+  - opoly26_train_unfragmented
+  - opoly26_train_charged
+  - opoly26_train_charged2
+  - opoly26_val
+  - omol_val
+  - omol_val_id
+  - omol_val_electrolytes_ood
+  - omol_val_metal_ligand_ood
+  - omol_val_uhs_ood
+  - omol_relax_v7
+  outputs:
+    energy:
+      task: omega_b97m_v_energy
+      property: energy
+      level: system
+      loss:
+        kind: per_atom_mae
+        coefficient: 2.0
+      metrics:
+      - mae
+      - per_atom_mae
+      normalizer:
+        transform: arcsinh_atom
+        default_dataset: omol_biomolecules
+        stats:
+          omol_biomolecules:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_metal_complexes:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_elytes:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_main_group:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_community:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_reactivity:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          opoly26_train_fragmented:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_reactivity:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_unfragmented:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_charged:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_charged2:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_val:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          omol_val:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_id:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_electrolytes_ood:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_metal_ligand_ood:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_uhs_ood:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_relax_v7:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+      element_refs:
+        default_dataset: omol_biomolecules
+        refs:
+          omol_biomolecules: ${data.element_refs.omol}
+          omol_metal_complexes: ${data.element_refs.omol}
+          omol_elytes: ${data.element_refs.omol}
+          omol_main_group: ${data.element_refs.omol}
+          omol_community: ${data.element_refs.omol}
+          omol_reactivity: ${data.element_refs.omol}
+          opoly26_train_fragmented: ${data.element_refs.opoly26}
+          opoly26_train_reactivity: ${data.element_refs.opoly26}
+          opoly26_train_unfragmented: ${data.element_refs.opoly26}
+          opoly26_train_charged: ${data.element_refs.opoly26}
+          opoly26_train_charged2: ${data.element_refs.opoly26}
+          opoly26_val: ${data.element_refs.opoly26}
+          omol_val: ${data.element_refs.omol}
+          omol_val_id: ${data.element_refs.omol}
+          omol_val_electrolytes_ood: ${data.element_refs.omol}
+          omol_val_metal_ligand_ood: ${data.element_refs.omol}
+          omol_val_uhs_ood: ${data.element_refs.omol}
+          omol_relax_v7: ${data.element_refs.omol}
+    forces:
+      task: omega_b97m_v_forces
+      property: forces
+      level: atom
+      loss:
+        kind: l2_norm
+        coefficient: 4.0
+        reduction: mean
+      metrics:
+      - mae
+      - cosine_similarity
+      - magnitude_error
+    stress:
+      task: omega_b97m_v_stress
+      property: stress
+      level: system
+      loss:
+        kind: l2_norm
+        coefficient: 0.01
+      metrics:
+      - mae
+- name: pbe
+  datasets:
+  - salex25_pbe
+  - salex25_extra_pbe
+  - oc22_pbe
+  - omat_aimd_pbe
+  - omat_rattled_pbe
+  - oc22_val_ood_pbe
+  - omc
+  - odac
+  outputs:
+    energy:
+      task: pbe_energy
+      property: energy
+      level: system
+      loss:
+        kind: per_atom_mae
+        coefficient: 0.5
+      metrics:
+      - mae
+      - per_atom_mae
+      normalizer:
+        transform: arcsinh_atom
+        default_dataset: omat_aimd_pbe
+        stats:
+          oc22_pbe:
+            mean: ${data.stats.norm.oc22_pbe.mu_E}
+            std: ${data.stats.norm.oc22_pbe.sigma_E}
+          omat_aimd_pbe:
+            mean: ${data.stats.norm.omat_pbe.mu_E}
+            std: ${data.stats.norm.omat_pbe.sigma_E}
+          omat_rattled_pbe:
+            mean: ${data.stats.norm.omat_pbe.mu_E}
+            std: ${data.stats.norm.omat_pbe.sigma_E}
+          oc22_val_ood_pbe:
+            mean: ${data.stats.norm.oc22_pbe.mu_E}
+            std: ${data.stats.norm.oc22_pbe.sigma_E}
+          omc:
+            mean: ${data.stats.norm.omc.mu_E}
+            std: ${data.stats.norm.omc.sigma_E}
+          odac:
+            mean: ${data.stats.norm.odac.mu_E}
+            std: ${data.stats.norm.odac.sigma_E}
+          salex25_pbe:
+            mean: ${data.stats.norm.salex25_pbe.mu_E}
+            std: ${data.stats.norm.salex25_pbe.sigma_E}
+          salex25_extra_pbe:
+            mean: ${data.stats.norm.salex25_pbe.mu_E}
+            std: ${data.stats.norm.salex25_pbe.sigma_E}
+      element_refs:
+        default_dataset: omat_aimd_pbe
+        refs:
+          oc22_pbe: ${data.element_refs.oc22_pbe}
+          omat_aimd_pbe: ${data.element_refs.omat_pbe}
+          omat_rattled_pbe: ${data.element_refs.omat_pbe}
+          oc22_val_ood_pbe: ${data.element_refs.oc22_pbe}
+          omc: ${data.element_refs.omc}
+          odac: ${data.element_refs.odac}
+          salex25_pbe: ${data.element_refs.salex25_pbe}
+          salex25_extra_pbe: ${data.element_refs.salex25_pbe}
+    forces:
+      task: pbe_forces
+      property: forces
+      level: atom
+      loss:
+        kind: l2_norm
+        coefficient: 5.0
+        reduction: mean
+      metrics:
+      - mae
+      - cosine_similarity
+      - magnitude_error
+    stress:
+      task: pbe_stress
+      property: stress
+      level: system
+      loss:
+        kind: l2_norm
+        coefficient: 0.01
+      metrics:
+      - mae
+- name: rpbe
+  datasets:
+  - oc20_id
+  - oc20_md
+  - oc20_multi_adsorbate
+  - oc20_rattled
+  - oc20_slabs
+  - oc20_val_ood
+  - oc25
+  outputs:
+    energy:
+      task: rpbe_energy
+      property: energy
+      level: system
+      loss:
+        kind: per_atom_mae
+        coefficient: 1.0
+      metrics:
+      - mae
+      - per_atom_mae
+      normalizer:
+        transform: arcsinh_atom
+        default_dataset: oc20_id
+        stats:
+          oc20_id:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_md:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_multi_adsorbate:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_rattled:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_slabs:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_val_ood:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc25:
+            mean: ${data.stats.norm.oc25.mu_E}
+            std: ${data.stats.norm.oc25.sigma_E}
+      element_refs:
+        default_dataset: oc20_id
+        refs:
+          oc20_id: ${data.element_refs.oc20}
+          oc20_md: ${data.element_refs.oc20}
+          oc20_multi_adsorbate: ${data.element_refs.oc20}
+          oc20_rattled: ${data.element_refs.oc20}
+          oc20_slabs: ${data.element_refs.oc20}
+          oc20_val_ood: ${data.element_refs.oc20}
+          oc25: ${data.element_refs.oc25}
+    forces:
+      task: rpbe_forces
+      property: forces
+      level: atom
+      loss:
+        kind: l2_norm
+        coefficient: 2.0
+        reduction: mean
+      metrics:
+      - mae
+      - cosine_similarity
+      - magnitude_error
+    stress:
+      task: rpbe_stress
+      property: stress
+      level: system
+      loss:
+        kind: l2_norm
+        coefficient: 0.01
+      metrics:
+      - mae

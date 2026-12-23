@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Distillation base: the teacher-label / multi-student settings on the gradient fine-tune data (one config for single- and multi-student distillation).
+defaults:
+- cluster: example
+- training: default
+- model: 1.5B_list_gated
+- data/catalog: gradft
+- data/mixture: gradft
+- data/stats: commonchemfull_f50_nod3
+- data/element_refs: commonchemfull_nod3
+- data/embedding_groups: commonchemfull_phase1
+- supervision: commonchemfull_efs_phase1_v7
+- _self_
+job:
+  run_name: commonchem_distill_multi
+  seed: 1
+model:
+  head_group_cutoff_init:
+  - 5.0
+  - 5.0
+  embed_cutoff_caps:
+  - 6.0
+  - 30.0
+  embed_group_rbf_radius_scale: 0.8
+  disp_rbf_count: 128
+  pairwise_disp_hidden_size: 512
+  embedding_learnable_cutoff_init: 5.0
+  head_group_slots:
+    pbe:
+    - 0
+    rpbe:
+    - 0
+    omega_b97m_v:
+    - 0
+    - 1
+  head_group_datasets:
+    omol_relax_v7:
+    - 0
+    - 1
+    omol_val:
+    - 0
+    - 1
+    omol_val_id:
+    - 0
+    - 1
+    omol_val_electrolytes_ood:
+    - 0
+    - 1
+    omol_val_metal_ligand_ood:
+    - 0
+    - 1
+    omol_val_uhs_ood:
+    - 0
+    - 1
+    opoly26_val:
+    - 0
+    - 1
+    omc:
+    - 0
+    odac:
+    - 0
+    oc25:
+    - 0
+    oc20_val_ood:
+    - 0
+    oc22_val_ood_pbe:
+    - 0
+  use_transformer_engine: true
+  lattice_overflow_check: deferred
+  head_down_mult: 0.1
+  routes:
+    bf16_backbone: true
+  hidden_size: 1024
+  intermediate_size: 4096
+  num_hidden_layers: 8
+  num_attention_heads: 8
+  head_group_sizes:
+  - 4
+  - 4
+data:
+  canonical_cell: true
+  dataset_embedding_groups:
+    omol_relax_v7: omega_b97m_v_omol
+    salex25_pbe: pbe_salex
+    salex25_extra_pbe: pbe_salex
+  filters:
+    fmax:
+      omat_aimd_pbe: 50.0
+      omat_rattled_pbe: 50.0
+      omc: 20.0
+      odac: 20.0
+  packing:
+    max_atoms_per_rank: 20000
+    max_atoms_per_pack: 350
+  loader:
+    num_workers: 12
+    prefetch_factor: 4
+training:
+  precision:
+    policy: fp32
+  backend_options:
+    gradient_accumulation_fusion: true
+    check_for_nan_in_loss_and_grad: false
+  schedule:
+    train_iters: null
+    train_samples: 3712000000
+    eval_interval: 5000
+    eval_iters: 0
+    log_interval: 50
+    full_validation: true
+  batch:
+    num_microbatches: 1
+  checkpoint:
+    format: torch_dist
+    save_interval: 2000
+    keep_last_n: 5
+    keep_every_n_iters: 100000
+    dcp_replicated: true
+  toolkit:
+    sharding: zero1
+  optimizer:
+    name: adam
+    lr: 0.0005
+    min_lr: 1.0e-05
+    weight_decay: 0.01
+    clip_grad: 1.0
+    lr_decay_style: cosine
+    lr_warmup_iters: 0
+    lr_warmup_samples: 18560000
+    lr_decay_samples: 3712000000
+    wd_policy:
+      norms: qk
+      embeddings: false
+      biases: false
+  hooks:
+    envelope_init: null
+    lr_warmup_envelope:
+      peak_lr: 0.005
+      warmup_iters: 2000
+      decay_start_iters: 2000
+      decay_end_iters: 100000
+      decay_style: cosine
+      min_lr_ratio: 0.001
+    cuda_graphs:
+      impl: local
+      scope: null
+      warmup_steps: 3
+    metrics:
+      enabled: true
+      names:
+      - mae
+      - rmse
+      per_dataset: true
+    grad_spike_skip:
+      enabled: true
+      factor: 10.0
+      loss_factor: 4.0
+      max_consecutive: 30
+    ema:
+      enabled: true
+      decay: 0.999
+    distill:
+      enabled: true
+      teacher_path: ./teacher_export
+      coef: 100
+      pack_fraction: 1.0
+      loss: mse
+      proj: linear
+      proj_init: normal
+      teacher_prefetch: true
+      teacher_high_precision: false
+      teacher_targets: none
+      teacher_force_coef: 1.0
+      teacher_stress_coef: 0.01
+      export_teacher_hidden: 0
+      students:
+      - name: small
+        model:
+          hidden_size: 768
+          intermediate_size: 3072
+          num_hidden_layers: 6
+          num_attention_heads: 8
+          head_group_sizes:
+          - 4
+          - 4
+      - name: mid
+        model:
+          hidden_size: 1024
+          intermediate_size: 4096
+          num_hidden_layers: 8
+          num_attention_heads: 8
+          head_group_sizes:
+          - 4
+          - 4
+      - name: large
+        model:
+          hidden_size: 1280
+          intermediate_size: 5120
+          num_hidden_layers: 12
+          num_attention_heads: 16
+          head_group_sizes:
+          - 8
+          - 8
+      teacher_dataset_map:
+        omol_relax_v7: omol_relax_v6
+      wandb_student_runs: true
+      wandb_run_prefix: commonchem_distill
+  logging:
+    cutoff_log_interval: 2000
+    wandb:
+      enabled: true

@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.12
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: license-header
+        name: license header (NVIDIA two-line or plain Apache-2.0)
+        entry: python scripts/tools/check_license_header.py
+        language: system
+        pass_filenames: true
+      - id: pytest
+        name: pytest (tests that need a GPU skip without one)
+        entry: uv run pytest tests -x --tb=short
+        language: system
+        types: [python]
+        pass_filenames: false
+        stages: [pre-commit]
+

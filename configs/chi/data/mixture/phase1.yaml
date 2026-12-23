@@ -1,0 +1,192 @@
+# @package data
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# pre-training mixture (weights are expansion ratios over a modulo map).
+dataset_order:
+- oc20_id
+- oc20_md
+- oc20_multi_adsorbate
+- oc20_rattled
+- oc20_slabs
+- oc20_val_ood
+- oc22_pbe
+- oc22_val_ood_pbe
+- oc25
+- odac
+- omat_aimd_pbe
+- omat_rattled_pbe
+- omc
+- omol_biomolecules
+- omol_community
+- omol_elytes
+- omol_main_group
+- omol_metal_complexes
+- omol_reactivity
+- omol_relax_v6
+- omol_val
+- omol_val_electrolytes_ood
+- omol_val_id
+- omol_val_metal_ligand_ood
+- omol_val_uhs_ood
+- opoly26_train_charged
+- opoly26_train_charged2
+- opoly26_train_fragmented
+- opoly26_train_reactivity
+- opoly26_train_unfragmented
+- opoly26_val
+- salex25_extra_pbe
+- salex25_pbe
+train:
+  augment_rotation: true
+  sampling:
+    type: explicit
+    entries:
+    - dataset: omol_community
+      split: train
+      weight: 50
+    - dataset: omol_main_group
+      split: train
+      weight: 70
+    - dataset: omol_elytes
+      split: train
+      weight: 60
+    - dataset: omol_metal_complexes
+      split: train
+      weight: 50
+    - dataset: omol_reactivity
+      split: train
+      weight: 70
+    - dataset: omol_biomolecules
+      split: train
+      weight: 50
+    - dataset: omol_relax_v6
+      split: train
+      weight: 30
+    - dataset: opoly26_train_fragmented
+      split: train
+      weight: 60
+    - dataset: opoly26_train_reactivity
+      split: train
+      weight: 80
+    - dataset: opoly26_train_unfragmented
+      split: train
+      weight: 70
+    - dataset: opoly26_train_charged
+      split: train
+      weight: 70
+    - dataset: opoly26_train_charged2
+      split: train
+      weight: 70
+    - dataset: salex25_pbe
+      split: train
+      weight: 20
+    - dataset: salex25_extra_pbe
+      split: train
+      weight: 20
+    - dataset: omat_aimd_pbe
+      split: train
+      weight: 20
+    - dataset: omat_rattled_pbe
+      split: train
+      weight: 60
+    - dataset: oc22_pbe
+      split: train
+      weight: 5
+    - dataset: omc
+      split: train
+      weight: 10
+    - dataset: odac
+      split: train
+      weight: 3
+    - dataset: oc20_id
+      split: train
+      weight: 2
+    - dataset: oc20_md
+      split: train
+      weight: 2
+    - dataset: oc20_rattled
+      split: train
+      weight: 2
+    - dataset: oc20_slabs
+      split: train
+      weight: 5
+    - dataset: oc20_multi_adsorbate
+      split: train
+      weight: 10
+    - dataset: oc25
+      split: train
+      weight: 100
+val:
+  sampling:
+    type: temperature
+    temperature: 1.0
+    entries:
+    - dataset: omol_biomolecules
+      split: val
+    - dataset: omol_metal_complexes
+      split: val
+    - dataset: omol_elytes
+      split: val
+    - dataset: omol_main_group
+      split: val
+    - dataset: omol_community
+      split: val
+    - dataset: omol_reactivity
+      split: val
+    - dataset: omol_relax_v6
+      split: val
+    - dataset: salex25_pbe
+      split: val
+    - dataset: oc22_pbe
+      split: val
+    - dataset: oc25
+      split: val
+    - dataset: odac
+      split: val
+    - dataset: omat_aimd_pbe
+      split: val
+    - dataset: omat_rattled_pbe
+      split: val
+    - dataset: omc
+      split: val
+    - dataset: oc20_id
+      split: val
+    - dataset: oc20_slabs
+      split: val
+    - dataset: oc20_slabs
+      split: val_ood
+    - dataset: opoly26_val
+      split: val
+    - dataset: omol_val
+      split: val
+    - dataset: omol_val_id
+      split: val
+    - dataset: omol_val_electrolytes_ood
+      split: val
+    - dataset: omol_val_metal_ligand_ood
+      split: val
+    - dataset: omol_val_uhs_ood
+      split: val
+    - dataset: oc22_val_ood_pbe
+      split: val
+    - dataset: oc20_val_ood
+      split: val
+packing:
+  max_atoms_per_rank: 20000
+  max_atoms_per_pack: 350
+  min_atoms: 0
+  fixed_num_packs: null
+  max_samples_per_batch: null
+  index_cache_dir: ${cluster.run_dir}/sampler_index_cache
+  # true: when the staged shared sampler index is unavailable, stop instead of every rank building the epoch index inline
+  # (host-RAM exhaustion with many processes on one node); false = fall back to the inline build
+  require_staged_index: false
+loader:
+  num_workers: ${cluster.dataloader_workers}
+  prefetch_factor: 2
+  pin_memory: true
+  persistent_workers: true
+  zarr_threads: 4  # size of the Zarr reader's decode / IO thread pool (the first array to read sizes it)
+  zarr_max_open_files: 256  # shard file descriptors the Zarr reader keeps open per array (LRU)
+  stream_wait_log_interval: 0  # log the mean / max data-stream wait every N batches on rank 0; 0 = off

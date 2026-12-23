@@ -1,0 +1,94 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Pre-training root (multi-process trainer; the toolkit trainer reads the same keys). Settings:
+#   * 58 packs of 350 atoms per rank; 10k-step warmup to the peak, cosine decay to 1e-5;
+#     weight decay 0.01 on the matrices + QK-norm gains; bf16 backbone with fp32 residual;
+#     DDP on the toolkit trainer, ZeRO-1 on the multi-process trainer.
+#   * the displacement embedding: two capped embedding groups (6 / 30 A), 128 frozen RBF per group
+#     over [0, 0.8 x cap], lattice-sum moments (disp_moments kernel);
+#   * the geometry-envelope LR group: peak 1e-3, warmup 10k, cosine 10k -> 100k to 1e-3 x peak;
+#   * the fast stack: the model package's training routes (the CuTe list-attention kernels and image lists, the bf16
+#     backbone, the fused SwiGLU and norms of the gradient heads, the double backward), chosen from the model.* fields by chi.trainers.toolkit.routes;
+#   * head stability: head_down_mult 0.1, the six_term head GEMMs, the bf16 dir-value readout.
+#
+# Resume a run by passing its checkpoint directory as training.checkpoint.load (and the same run name). The
+# sampler-cache keys depend on data.packing.max_atoms_per_rank; the same value on every segment reuses the index.
+
+defaults:
+  - cluster: example
+  - training: default
+  - model: 1.5B_list_gated
+  - data/catalog: phase1
+  - data/mixture: phase1
+  - data/stats: commonchemfull_f50_nod3
+  - data/element_refs: commonchemfull_nod3
+  - data/embedding_groups: commonchemfull_phase1
+  - supervision: commonchemfull_efs_phase1
+  - _self_
+
+job:
+  run_name: commonchem
+  seed: 1
+
+model:
+  # both head groups start their learnable cutoff at 5 A (a cutoff that reaches its cap gets zero envelope gradient,
+  # so a dense group must not start near its 30 A cap)
+  head_group_cutoff_init: [5.0, 5.0]
+  # the displacement embedding: one capped learnable envelope per group (6 / 30 A), each with its own frozen
+  # 128-RBF grid over [0, 0.8 x cap] and its own readouts; a sample's dataset selects its groups by the
+  # head-group rule (head_group_datasets -> the 30 A embedding group is molecular-only)
+  embed_cutoff_caps: [6.0, 30.0]
+  embed_group_rbf_radius_scale: 0.8
+  disp_rbf_count: 128
+  pairwise_disp_hidden_size: 512
+  embedding_learnable_cutoff_init: 5.0
+  # the dense group is MOLECULAR: the omega_b97m_v slot (omol + opoly26) plus, listed explicitly, the omol
+  # datasets that sit in no supervision group (relax_v6, the val sets). Everything periodic is pinned to the
+  # list group by name too, so an unlisted dataset can never default to all heads.
+  head_group_slots: {pbe: [0], rpbe: [0], omega_b97m_v: [0, 1]}
+  head_group_datasets: {omol_relax_v6: [0, 1], omol_val: [0, 1], omol_val_id: [0, 1], omol_val_electrolytes_ood: [0, 1],
+                        omol_val_metal_ligand_ood: [0, 1], omol_val_uhs_ood: [0, 1], opoly26_val: [0, 1],
+                        omc: [0], odac: [0], oc25: [0], oc20_val_ood: [0], oc22_val_ood_pbe: [0]}
+  use_transformer_engine: true
+  lattice_overflow_check: deferred
+  head_down_mult: 0.1
+  # the pre-training routes: the bf16 backbone, and the fused SwiGLU (the backbone MLP activation, on direct-force
+  # and gradient heads alike).
+  routes: {bf16_backbone: true, fused_swiglu: auto}
+
+data:
+  canonical_cell: true
+  dataset_embedding_groups: {omol_relax_v6: omega_b97m_v_omol, salex25_pbe: pbe_salex, salex25_extra_pbe: pbe_salex}
+  filters: {fmax: {omat_aimd_pbe: 50.0, omat_rattled_pbe: 50.0, omc: 20.0, odac: 20.0}}
+  # 20000 atoms / rank in 350-atom packs = 58 packs / rank (for example 32 ranks: 1856 packs per step)
+  packing: {max_atoms_per_rank: 20000, max_atoms_per_pack: 350}
+  loader: {num_workers: 12, prefetch_factor: 4}
+
+training:
+  precision: {policy: fp32}
+  backend_options:
+    gradient_accumulation_fusion: true
+    check_for_nan_in_loss_and_grad: false
+  schedule: {train_iters: null, train_samples: 3712000000, eval_interval: 2000, eval_iters: 0, log_interval: 20,
+             full_validation: true}
+  batch: {num_microbatches: 1}
+  checkpoint: {format: torch_dist, save_interval: 2000, keep_last_n: 5, keep_every_n_iters: 100000,
+               dcp_replicated: true}  # toolkit: parallel DCP write of the replicated (zero1) state; the multi-process trainer ignores it
+  # the toolkit trainer: plain DDP (torch.compile runs inside the CUDA-graphed step route, model.routes.direct_step_cuda_graph). ZeRO-1 with that route runs
+  # without its bucket view and broadcasts every parameter after the step: ddp skips those broadcasts and gives the same update, for more memory
+  # per rank (the Adam state is not sharded). The multi-process trainer ignores this block.
+  # A checkpoint saved under zero1 resumes only under zero1 (pass training.toolkit.sharding=zero1).
+  toolkit: {sharding: ddp}
+  optimizer: {name: adam, lr: 5.0e-4, min_lr: 1.0e-5, weight_decay: 0.01, clip_grad: 1.0, lr_decay_style: cosine,
+              lr_warmup_iters: 0, lr_warmup_samples: 18560000, lr_decay_samples: 3712000000,
+              wd_policy: {norms: qk, embeddings: false, biases: false}}
+  hooks:
+    envelope_init: {from: configs/chi/envelope_init/envelope_100k.json}
+    lr_warmup_envelope: {peak_lr: 1.0e-3, warmup_iters: 10000, decay_start_iters: 10000, decay_end_iters: 100000,
+                         decay_style: cosine, min_lr_ratio: 0.001}
+    cuda_graphs: {impl: none, scope: null, warmup_steps: 3}   # the training routes own graph capture (both trainers)
+    metrics: {enabled: true, names: [mae, rmse], per_dataset: true}
+    grad_spike_skip: {enabled: true, factor: 10.0, loss_factor: 4.0, max_consecutive: 30}
+    ema: {enabled: true, decay: 0.999}
+  logging: {cutoff_log_interval: 2000, wandb: {enabled: true}}

@@ -1,0 +1,107 @@
+# @package training
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Gradient (conservative-force) fine-tune recipe, toolkit trainer. Used by configs/chi/commonchem_gradft.yaml.
+# A WARM START, not a from-scratch recipe: the backbone and the energy readout come from the direct model
+# (see the root's header for the graft), and only the energy surface has to learn to carry the forces.
+#
+# Built on `default`, not on the pre-training block of commonchem.yaml: the toolkit counts optimizer steps, so the
+# schedule is iteration-based (no *_samples knob, so no global-batch divisibility rule), and the blocks only the multi-process trainer reads
+# (backend_options, cuda_graphs, envelope_init) are inert here.
+#
+# THE STEP. Forces = -dE/dpos, stress = (1/V) dE/dstrain of the denormalised energy, one slot-routed backbone
+# backward with create_graph; the parameter gradient of the force loss is the double backward through the list
+# attention and the disp-moments dbl_bwd kernel (fp32 CuTe). No compiled chain-rule split (model.routes.compiled_force_vjp
+# stays false here).
+#
+# WHAT THE FIRST STEPS LOOK LIKE. The graft keeps the energy (energy parity is --verify's check) but the forces are new:
+# nothing in direct training made the energy's position derivative agree with the direct force channel. Expect the
+# energy loss to start near the source run's and the force loss far above it, then fall. A sustained climb of
+# train/loss_*_energy means the LR (or the E / F coefficient balance) needs revisiting.
+#
+# GEOMETRY. The envelope / cutoff parameters (and with the smooth cutoff the taper band they place) stay at the
+# seed's converged values. hooks.lr_warmup_envelope gives them their own group with a 1e-12 peak (the toolkit refuses
+# a zero peak), so Adam moves a cutoff by a negligible amount. cutoff/* (cutoff_log_interval 200) must stay flat.
+#
+# SHARDING zero1 (DDP + ZeRO-1 Adam): parameters and gradients stay replicated, which the double backward needs; only
+# the Adam moments are partitioned. ddp is the same step with replicated moments.
+
+defaults:
+  - default
+  - _self_
+
+schedule:
+  # a horizon, not a commitment: stop when the force loss plateaus
+  train_iters: 1000000
+  eval_interval: 2000
+  eval_iters: 0
+  log_interval: 20
+  full_validation: true
+
+optimizer:
+  name: adam
+  lr: 1.0e-4
+  min_lr: 1.0e-6
+  weight_decay: 0.01
+  # decay on the matrices + QK-norm gains only (the pre-training weight-decay policy)
+  wd_policy: {norms: qk, embeddings: false, biases: false}
+  clip_grad: 1.0
+  lr_decay_style: cosine
+  lr_warmup_init: 0.0
+  lr_warmup_iters: 1000
+  lr_decay_iters: 1000000
+
+precision:
+  # the autocast policy stays fp32: the pre-training recipe's bf16 backbone (decoder GEMMs, pre-norms and q / k norms bf16, fp32 masters,
+  # bf16-rounded at build), the residual stream / post-norms / embedding / heads / normalizers / loss fp32,
+  # the list attention and its bf16 double backward (the root keeps model.kernel_precision bf16). Gradient heads
+  # take the plain-cast bf16 linear (twice differentiable, bf16-rounded wgrad). The fp32
+  # short high-precision phase on top is commonchem_gradft_high_precision.yaml) is the route model.routes.bf16_backbone.
+  policy: fp32
+
+toolkit:
+  sharding: ddp
+
+checkpoint:
+  save_interval: 2000
+  # A segment that the wall time cuts off ends on a fresh save instead of losing the steps since the last interval save.
+  # The margin covers the save itself, the check lag, the launcher's teardown and a slow filesystem; a save the
+  # wall cuts off leaves the previous checkpoint's marker, so too small a margin loses the save, too large wastes time.
+  save_before_wall_s: 420
+  # the first segment starts from a native checkpoint (training.hooks.init_from_checkpoint: the graft of a direct model, or a
+  # gradient run's export); every later segment resumes from what this run writes
+  format: torch_dist
+  keep_last_n: 5
+  keep_every_n_iters: 100000
+
+logging:
+  cutoff_log_interval: 200   # geometry drift is the risk (see GEOMETRY above)
+  wandb:
+    enabled: true
+    resume_same_run: false
+
+hooks:
+  # the envelope group frozen (see GEOMETRY above)
+  lr_warmup_envelope:
+    peak_lr: 1.0e-12
+    warmup_iters: 0
+    decay_start_iters: 0
+    decay_end_iters: 1
+    min_lr_ratio: 0.0
+    decay_style: linear
+  metrics:
+    enabled: true
+    names: [mae, rmse]
+    per_dataset: true
+  grad_spike_skip:
+    # the gradient head sets the gradient scale, so raise the factor rather than disabling the skipper if the first
+    # few hundred steps trip it repeatedly (clip_grad stays the guard)
+    enabled: true
+    factor: 15.0
+    loss_factor: 10.0
+  ema:
+    enabled: true
+    decay: 0.999
+  resume:
+    # the warm start loads through the resume path at step 0, so the LR schedule is rebuilt from THIS config
+    override_opt_param_scheduler: true

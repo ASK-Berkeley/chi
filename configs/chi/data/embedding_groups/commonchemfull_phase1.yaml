@@ -1,0 +1,58 @@
+# @package data
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Dataset-embedding GROUP map: dataset -> embedding group. Datasets in one group SHARE a learned
+# embedding row; `dataset_id` stays per-dataset, so the normalizer, element references and per-split
+# metrics are unaffected by grouping.
+# With no `dataset_embedding_designated`, ChiConfig takes the group-merge branch:
+# the table is exactly len(groups) rows.
+#
+# Grouping rule: merge only datasets at the same level of theory; functional variants stay separate.
+# The table has one row per group.
+dataset_embedding_groups:
+  # wB97M-V: OMol domains + validation splits on one row, OPoly26 on another (separate energy scales).
+  # They still share the `omega_b97m_v` supervision head; only the embedding differs.
+  omol_biomolecules: omega_b97m_v_omol
+  omol_metal_complexes: omega_b97m_v_omol
+  omol_elytes: omega_b97m_v_omol
+  omol_main_group: omega_b97m_v_omol
+  omol_community: omega_b97m_v_omol
+  omol_reactivity: omega_b97m_v_omol
+  omol_val: omega_b97m_v_omol
+  omol_val_id: omega_b97m_v_omol
+  omol_val_electrolytes_ood: omega_b97m_v_omol
+  omol_val_metal_ligand_ood: omega_b97m_v_omol
+  omol_val_uhs_ood: omega_b97m_v_omol
+  opoly26_train_fragmented: omega_b97m_v_opoly
+  opoly26_train_reactivity: omega_b97m_v_opoly
+  opoly26_train_unfragmented: omega_b97m_v_opoly
+  opoly26_train_charged: omega_b97m_v_opoly
+  opoly26_train_charged2: omega_b97m_v_opoly
+  opoly26_val: omega_b97m_v_opoly
+  # r2SCAN: one row per source (same functional does not imply the same reference setting).
+  mpaloe: r2scan_mpaloe
+  matpes_r2scan: r2scan_matpes
+  mad_1p5_r2scan: r2scan_mad
+  # pbe: one row per source
+  mad_1p5_pbe: pbe_mad
+  matpes_pbe: pbe_matpes
+  oc22_pbe: pbe_oc22
+  oc22_val_ood_pbe: pbe_oc22
+  omat_aimd_pbe: pbe_omat
+  omat_rattled_pbe: pbe_omat
+  # rpbe (oc20) vs rpbe+D3 (oc25)
+  oc20_id: rpbe
+  oc20_md: rpbe
+  oc20_multi_adsorbate: rpbe
+  oc20_rattled: rpbe
+  oc20_slabs: rpbe
+  oc20_val_ood: rpbe
+  oc25: rpbe_d3
+  # MP-compatible PBE: separate rows (they share the pbe_mp head, not the row)
+  mptrj: pbe_mptrj
+  salex25_train: pbe_salex
+  salex25_extra: pbe_salex
+  # singletons
+  odac: pbe_d3_bj
+  omc: pbe_d3

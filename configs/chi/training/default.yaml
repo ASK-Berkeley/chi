@@ -1,0 +1,309 @@
+# @package training
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Shared by both trainers (selected by entrypoint, not by any key here). Multi-process-trainer-only
+# blocks (parallel, distributed, backend_options, megatron_extra_argv) are ignored by
+# the toolkit path; the toolkit: block is ignored by the multi-process path.
+
+batch:
+  # micro_batch_size / global_batch_size derive from data.packing.max_atoms_per_rank
+  # in build_resolved_config (set explicitly to override).
+  micro_batch_size: null
+  global_batch_size: null
+  num_microbatches: 1   # gradient-accumulation steps
+
+schedule:
+  train_iters: 60
+  # Sample-based length (batch-invariant). null -> iteration-based (--train-iters); set
+  # this or any lr_*_samples knob to switch to --train-samples so consumed_samples carries
+  # the schedule across a batch-size-changing resume.
+  train_samples: null
+  eval_interval: 1000000
+  eval_iters: 0
+  log_interval: 1
+  # Evaluate every dataset's full val split exactly once per eval (auto-sizes
+  # eval_iters). False = weighted-mix sampling controlled by eval_iters.
+  full_validation: false
+  # One validation pass at the restored step, no training (the toolkit's twin of the multi-process trainer's
+  # --skip-train, which this also emits on the multi-process path). Needs training.checkpoint.load
+  # and a validation config.
+  eval_only: false
+
+optimizer:
+  name: adam
+  lr: 1.0e-4
+  min_lr: 1.0e-4
+  weight_decay: 0.01
+  # Which contested parameter kinds decay, decided BY NAME identically on both trainers
+  # (chi.trainers.shared.wd_policy): norms none|qk|all (RMSNorm gains; qk = the QK-norm
+  # gains only), embeddings (the atomic / dataset embedding tables), biases.
+  # This default is inert: the multi-process trainer keeps its classic rule (1-D + biases free, tables
+  # decayed), the toolkit keeps AdamWDecayMatrixOnly's (>= 2-D minus no_weight_decay():
+  # tables and heads free). Any non-default value applies to BOTH trainers.
+  wd_policy:
+    norms: none
+    embeddings: true
+    biases: false
+  clip_grad: 1.0
+  lr_decay_style: constant
+  # LR warmup / decay schedule (emitted only when set). Any *_samples knob switches the
+  # run to sample-based (--train-samples), preferred across batch-size-changing resumes.
+  # Don't mix iters and samples knobs; warmup-fraction excludes the matching warmup
+  # length. The argv bridge enforces this with a clear error.
+  lr_warmup_iters: 0
+  lr_warmup_fraction: null
+  lr_warmup_samples: 0
+  lr_warmup_init: 0.0
+  lr_decay_iters: null      # decay period in iters; null -> train_iters
+  lr_decay_samples: null    # decay period in samples (batch-size invariant)
+
+precision:
+  policy: fp32   # "fp32" | "fp32-with-bf16-attn-mlp" (scoped: attn kernel + MLP body, both trainers) | "bf16" (toolkit-only whole-stream autocast)
+  # TE lives on model.use_transformer_engine (per-backbone); do not duplicate here.
+  tf32: false
+                 # ("highest" + NVIDIA_TF32_OVERRIDE=0, the only switch TE's GEMMs honor, see chi.trainers.shared.tf32).
+                 # TF32 reaches the fp32-pinned regions (embedding readouts, head einsums, cell / strain
+                 # math) as well as the GEMMs. The high-precision line requires false
+                 # (runconfig.resolve_precision_env). Set true only to reproduce a TF32 run.
+  cublas_emulate_fp32: true   # export CUBLAS_EMULATE_SINGLE_PRECISION=1 before the first GEMM: cuBLAS fp32
+                              # GEMMs run on the bf16x9 emulation (fp32-accurate, with a modest step-time cost);
+                              # needs tf32 false.
+
+parallel:
+  tensor_model_parallel_size: 1
+  pipeline_model_parallel_size: 1
+  context_parallel_size: 1
+  expert_model_parallel_size: 1
+
+distributed:
+  use_distributed_optimizer: true
+  overlap_grad_reduce: true
+  overlap_param_gather: true
+
+checkpoint:
+  save: null
+  load: null
+  save_interval: 1000
+  # Toolkit trainer only, NOT defined here (a default key would change the pinned multi-process config):
+  # at which to save one more checkpoint (off the interval, the same save path) and stop with exit 0
+  # (hooks/walltime.py). Set by gradft.yaml; absent / 0 = off. A root that lacks it passes
+  # `++training.checkpoint.save_before_wall_s=...`.
+  # Keep only the newest N training checkpoints; null = keep everything (the default, and
+  # the multi-process trainer's behaviour -- it has no retention flag at all).
+  # EMA sidecars under <save>/ema are NEVER pruned: they are much smaller per save
+  # (one shared rank-0 sidecar) and they are what you export and evaluate.
+  # Pruning runs on rank 0 after a successful save, never deletes the iteration in
+  # latest_checkpointed_iteration.txt, and only matches `iter_<digits>` at the top level.
+  # keep_last_n=1 removes the path the spike monitor's rewind recovery steps back to, so
+  # 3 is the practical minimum.
+  keep_last_n: null
+  # With keep_last_n set: ALSO keep every checkpoint whose iteration is a multiple of this
+  # forever (a sparse permanent ladder, e.g. 50000 = one train checkpoint per 50k steps on
+  # top of the newest N). null = only the rolling window.
+  keep_every_n_iters: null
+  strict_serving_metadata: false  # toolkit trainer: true = a save refuses (instead of logging a drop) when the source checkpoint's presets / variants / iso refs do not carry over unchanged
+  # torch_dist = the multi-process trainer's distributed checkpoint (sharded): reshards across TP/PP/DP so
+  # resume works on a different #GPUs. "torch" is the legacy single-file format (no
+  # resharding), which the Chi model can't save.
+  format: torch_dist   # "torch_dist" | "torch" | "torch_dcp" | "fsdp_dtensor"
+  # Toolkit path reads the same field: "torch" -> single-file state.pt (rank 0 gathers the
+  # full state); any other value -> PyTorch DCP when dcp_replicated is true (below), else
+  # the single file too. Load auto-detects.
+  # Toolkit trainer only (the multi-process bridge reads named keys and ignores this). false ->
+  # true -> DCP writes the replicated state: its planner de-duplicates across ranks and
+  # spreads the write, so the save is N parallel shard writes (under zero1 the model/EMA
+  # go through DCP and each rank writes its own optimizer slice, optim_rank*.pt, so the
+  # resume must use the same world size).
+  dcp_replicated: false
+
+# Parameter-efficient fine-tuning of a FINISHED gradient-force model at a new level of theory
+# (toolkit trainer only; the multi-process trainer raises): a new head slot, everything else frozen, optionally LoRA on the
+# decoder linears (needs save_mode adapter). scripts/export_finetune_variant.py writes the native checkpoint serving it
+# as a variant preset (a LoRA variant, or without LoRA a head-only variant: the new slot's rows). The run config is the EXTENDED model: its
+# supervision groups are the base model's groups in the base order, then the new group(s) (datasets /
+# normalizer stats / element_refs live there). See the docstring of chi.finetune.finetune.
+finetune:
+  enabled: false
+  base:
+    checkpoint: null  # the base model: a native checkpoint file
+  lora:
+    enabled: false        # true needs save_mode adapter (a full save raises at config load)
+    rank: 16
+    alpha: 32.0
+    targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+    dropout: 0.0          # RANK dropout of the merged delta (training only)
+  head_lr_mult: 1.0       # the head stacks (heads.*) train at lr * this (own optimizer group; the new slot is trained from scratch)
+  save_mode: adapter      # adapter: checkpoints hold only the trainable tensors (adapter + new slot + optimizer/EMA) and
+                          # reference the base by path + sha256: the form export_finetune_variant.py exports. full: the whole
+                          # model (debugging), exported only by export_checkpoint.py --weights raw (as a plain file of the
+                          # extended model: no variant / preset of its own; --weights ema refuses: the EMA shadow covers only the
+                          # trainable tensors). Needs checkpoint.format=single_file
+  freeze_backbone: true   # false (a full fine-tune of the base) is refused at config load: no export tool writes it
+  new_slot:               # the NEW level of theory: ONE slot, shared by `datasets` (see chi.config.finetune)
+    name: null
+    datasets: []          # new dataset names (their data.catalog / data.mixture entries are the run config's own)
+    periodic: false       # true: the dense 30 A head group stays off for them (head_group_datasets [0])
+    stress: null          # null = follow model.regress_stress
+    stats: {}             # <ds>: {mean, std}  the slot's own energy normalizer
+    element_refs: {}      # <ds>: 120 floats | path to a .json list / {Z: value}
+    embedding_group: null # default: the slot name (or a {dataset: group} map)
+    embedding_init_from: null  # a BASE embedding group name (e.g. pbe_omat): the NEW embedding rows start as a copy of its trained row
+    ref_groups: {}        # {group: [datasets]} for fit_refs: the members share ONE least-squares reference vector (pooled train frames)
+    init_from: null       # an existing slot's group name (e.g. pbe): the new slot starts from a COPY of its head rows (instead of zero)
+    into: null            # an existing group name: NO new slot, the datasets join that group (eval of an old slot on new data;
+                          # a training run needs lora: without it the frozen slot rows train nothing and the run is refused)
+  extra_slots: []         # more new slots after new_slot, each the same keys as new_slot (two heads: new_slot + one extra slot)
+  fit_refs:               # set `out` to FIT the new slot's per-element references by least squares on the train mix, write
+    out: null             # <out>/refs_<dataset>.json (new_slot.element_refs.<ds>: <path>), then exit
+    max_frames: 60000
+  seed: 0                 # LoRA A init
+  adapter_weights: null   # an adapter iter dir (state.pt): its EMA (adapter_use_ema) or raw trainable tensors are loaded at build
+  adapter_use_ema: true
+
+hooks:
+  # A FRESH run starts from this native checkpoint file's weights (model.safetensors), on both trainers.
+  # Fresh-run only: a resume with it set raises. null = each trainer's own init.
+  init_from_checkpoint: null
+  # Toolkit trainer: per-module gradient-norm diagnostics from the clip hook (rank 0 log line
+  # 'grad_norm_by_module ...' every diag_interval steps and on any step whose total norm exceeds
+  # diag_ratio x the running mean). 0 = off.
+  grad_clip:
+    diag_interval: 0
+    diag_ratio: 4.0
+  # Per-layer CUDA graphs (multi-process trainer only; the toolkit path ignores
+  # this block). OFF by default.
+  #
+  # impl: none | local. "local" captures each whole Chi decoder layer via the framework's
+  #   CudaGraphManager, which is the granularity that matters -- the forward is
+  #   host-dispatch-bound and most of that host cost is the decoder stack.
+  #   "transformer_engine" is deliberately NOT offered for training: its
+  #   _discover_layers resolves the decoder with get_attr_wrapped_model(chunk,
+  #   'decoder'), which unwraps `.module` only, while Chi holds the backbone at
+  #   the model's ``.model`` -- so it finds zero layers and silently no-ops.
+  # scope: null/[] == capture the whole layer. Sub-layer scopes (attn, mlp, ...) are
+  #   the wrong granularity here and are only useful for debugging.
+  # warmup_steps: the framework's own capture warmup.
+  #
+  # REQUIRES training.batch.num_microbatches=1 (enforced, loudly). Chi publishes the
+  # per-layer distance-bias tables as mutable ATTRIBUTES rather than forward
+  # args, so the framework's replay never copies them; the multi-process model's _stable_geometry instead
+  # copies them into a persistent buffer whose address capture bakes in. That single
+  # shared buffer is only safe when backward(k) finishes before forward(k+1) starts,
+  # which is exactly what num_microbatches==1 guarantees.
+  cuda_graphs:
+    impl: none
+    scope: null
+    warmup_steps: 3
+  metrics:
+    enabled: false   # opt-in: log energy/forces (+stress) metrics each step
+    names: [mae, rmse]
+    dataset_name: null
+    # multi-process trainer: per-sub-dataset breakdown (<dataset>/<task>_<metric>) on top of the per-LoT
+    # aggregate, so train-vs-val overfitting is trackable per dataset.
+    per_dataset: true
+    # One metric per validation SPLIT, keyed val/{dataset}_{split}/{task}_{metric},
+    # grouped by meta["eval_group"]. Both trainers. false keeps the aggregate keys.
+    per_split: false
+  ema:
+    enabled: false
+    decay: null
+    disable_eval: false
+    # The EMA averages the full, all-gathered params BEFORE each optimizer step (a guard raises if they are not
+    # gathered); TP=PP=CP=1, so every rank's shadow is identical and rank 0 writes the one shared sidecar
+    # ema/iter_N/rank_00000.pt that every rank loads.
+  grad_spike_skip:
+    enabled: false
+    window: 100
+    factor: 10.0           # grad-norm spike threshold (x window moving avg)
+    skip_steps: 5000
+    max_consecutive: 10
+    # Loss-spike arm: skips like a grad spike, shares the consecutive-skip counter.
+    # null disables it; loss_window / loss_skip_steps fall back to window / skip_steps.
+    loss_factor: null      # e.g. 4.0 to match the fairchem LossSpikeCallback
+    loss_window: null
+    loss_skip_steps: null
+    # Deterministic spike injection (both trainers): these iterations are skips whatever the
+    # history, so parity runs can force the same skips on both sides. [] = none.
+    force_skip_at: []
+  resume:
+    lr_discount_factor: 1.0
+    # Resume with a *different* LR schedule: rebuild the scheduler from the args
+    # (lr / min_lr / lr_decay_style / warmup) instead of restoring the saved one.
+    override_opt_param_scheduler: false
+
+# WandB / TensorBoard logging. Keys mirror the fairchem trainer (train/*, val/*)
+# so both trainers overlay on identical charts; the multi-process trainer adds extras on top.
+logging:
+  # Per-step jsonl record (trainers/shared/jsonl.py: loss, per-task losses, grad norm, LR per group, skip, step
+  # time, EMA updates; val/* metrics mirrored), on both trainers; null = off. The parity harness reads it
+  # N steps to <jsonl>.digests.rank<NNN>.jsonl.
+  jsonl: null
+  batch_digest_steps: 0
+  wandb:
+    enabled: false
+    project: chi
+    entity: null
+    run_name: null          # defaults to job.run_name (+ _resume@<iter> on resume)
+    # Keep the same display name when --load is active. The launcher must also export a
+    # stable WANDB_RUN_ID + WANDB_RESUME; this only suppresses the lineage suffix.
+    resume_same_run: false
+    save_dir: null          # defaults to <run_dir>/<run_name>/<timestamp_id>/wandb
+    # The multi-process trainer logs a wandb "model" artifact (a file:// reference + the tracker file) after
+    # 19 s and blocks the trainer, so it is skipped unless this is true.
+    checkpoint_artifacts: false
+  tensorboard_dir: null      # left null so the wandb key namespace is owned by Chi
+  log_packing_efficiency: true
+  # log_interval -- the framework reads args once, so each runs EVERY step: an fp32 l2-norm
+  # over all params / a zero-count, each with an all-reduce on the compute stream and a
+  # host .item(). Default ON (upstream behaviour); set false to skip the extra cost at the
+  # price of the series.
+  log_params_norm: true
+  log_num_zeros_in_grad: true
+  cutoff_log_interval: 1000  # cutoff/envelope scalars+figures; multi-process trainer: enable flag (>0), logged once per eval; toolkit: every N steps (0 disables)
+  # Eval-time diagnostics per level-of-theory: momentum conservation (‖Σ F‖ per system)
+  eval_diagnostics: true
+  eval_diagnostics_bins: 8   # quantile bins per property in the error-vs-property figures
+  # Per-step throughput profiler. Low overhead; surfaces stragglers / host stalls (GC) live.
+  profile_step_timing: true  # log train/time_*_ms (per-rank max/min, compute-only atoms/s)
+  profile_trace_step: 100    # capture ONE chrome trace this many steps into the segment -> wandb (0 disables); both trainers (toolkit: hooks/profile.TraceHook, rank 0)
+  profile_trace_steps: 2     # steps in the trace window
+
+backend_options:
+  no_persist_layer_norm: true
+  gradient_accumulation_fusion: false
+  disable_bias_linear: true   # Chi backbone runs bias-free; match it on the multi-process side
+  # the framework's per-bucket NaN/Inf assertion on the local grad-bucket norm, taken inside
+  # backward BEFORE the data-parallel collective. ON by default in the framework, so `true` here is a
+  # no-op that keeps the argv identical; `false` emits --no-check-for-nan-in-loss-and-grad.
+  # Each bucket check is a blocking host sync, so turning it off can save step time at the cost
+  # of the NaN guard.
+  check_for_nan_in_loss_and_grad: true
+
+# Escape hatch: raw tokens appended verbatim to the multi-process trainer's argv, for flags not in the
+# typed bridge. Prefer a schema field when a flag is reused. Example:
+#   [--lr-warmup-iters, "1000", --recompute-granularity, selective]
+#
+# --manual-gc: disable automatic GC and run gc.collect() on a fixed cadence. Automatic
+# gen2 collections deep in a run free GPU tensors and stall the host; a collect every
+# 1000 steps amortizes that cost.
+#
+# --rerun-mode disabled: the framework's rerun state machine (default `validate_results`) all-reduces
+# a flag tensor and reads it back with .item() EVERY step (`should_checkpoint_and_exit`) and
+# saves RNG state per step -- a host sync at the step boundary that Chi does not use (NaN / spike
+# handling is the spike skipper; check_for_nan... is the framework's own knob above).
+megatron_extra_argv: ["--manual-gc", "--manual-gc-interval", "1000", "--rerun-mode", "disabled"]
+
+# Toolkit-trainer (chi.trainers.toolkit) knobs — ignored by the multi-process entrypoint.
+toolkit:
+  # ddp | zero1 (ddp + ZeroRedundancyOptimizer: optimizer state partitioned, params
+  # and grads still replicated; leaves forward and backward untouched, so a gradient /
+  sharding: ddp
+  # DDP gradient bucket size in MB (null = torch's 25). The gradient head's compiled split
+  # delivers all gradients at the end of its backward, so large buckets cost no overlap and
+  # move the all-reduce off NCCL's low-latency protocol (hooks/ddp.py).
+  ddp_bucket_cap_mb: null
+  # Persistent torch.compile cache root for resume chains (hooks/compile_cache.py): the mega-cache of the compiled
+  # regions + Adam as one file per local rank <root>/<key>/mega-<i>.bin, published by node 0's ranks, loaded by each node's local rank 0 into its
+  # node-local Inductor cache before the first compile. null = off.
+  compile_cache_dir: null

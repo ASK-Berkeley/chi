@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# The 50M and 150M models, one teacher forward per step shared by the two students.
+# Student names `small` / `mid` match the three-student config, so exports and the phase-2 conversion work with two students.
+defaults:
+  - commonchem_distill_base
+  - _self_
+
+job:
+  run_name: commonchem_distill_small_mid
+
+model:   # run-level block = the mid tier
+  hidden_size: 1024
+  intermediate_size: 4096
+  num_hidden_layers: 8
+  num_attention_heads: 8
+  head_group_sizes: [4, 4]
+
+training:
+  optimizer:
+    lr: 1.0e-3
+  hooks:
+    distill:
+      coef: 100
+      students:
+        - {name: small, model: {hidden_size: 768, intermediate_size: 3072, num_hidden_layers: 6, num_attention_heads: 8, head_group_sizes: [4, 4]}}
+        - {name: mid, model: {hidden_size: 1024, intermediate_size: 4096, num_hidden_layers: 8, num_attention_heads: 8, head_group_sizes: [4, 4]}}
