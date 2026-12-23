@@ -1,0 +1,43 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# tiny at the list kernels' head shape: 24 heads x 128 in the two head
+# groups of 12, one radial gate per list head (12 groups x 64 basis), on the fused list path (routes.fused_list_attention: auto,
+# [list_attn]) with the bf16 list-attention kernels. A test fixture, not a release root. The kernels need a Blackwell GPU, so on CPU the tests
+# route the list kernels to their torch reference (list_fused_attention.set_list_attn_reference(True)); that reference is
+# the fused path's only CPU route. tiny itself keeps the eager list path (routes.fused_list_attention: off).
+#
+# tiny plus the keys marked "h24" below. It repeats tiny's body instead of listing it in its defaults: Hydra
+# accepts hydra.searchpath only in the PRIMARY config, and tiny sets it. a test
+# pins the two fixtures to differ in exactly the h24 keys.
+defaults:
+  - commonchem
+  - override /cluster: local
+  - _self_
+
+hydra:
+  searchpath:
+    - file://configs/chi
+
+job:
+  run_name: tiny_h24                    # h24
+
+model:
+  hidden_size: 128
+  intermediate_size: 256
+  num_hidden_layers: 2
+  num_attention_heads: 24                  # h24
+  head_dim: 128                            # h24
+  head_group_sizes: [12, 12]               # one radial gate per list head: 12
+  pairwise_disp_hidden_size: 64
+  disp_rbf_count: 8
+  routes: {fused_list_attention: auto}     # h24
+
+data:
+  packing: {max_atoms_per_rank: 700, max_atoms_per_pack: 350}
+  loader: {num_workers: 0, prefetch_factor: null}
+
+training:
+  hooks:
+    cuda_graphs: {impl: none}
+  logging: {wandb: {enabled: false}}

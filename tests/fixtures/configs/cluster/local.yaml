@@ -1,0 +1,10 @@
+# @package cluster
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Test-fixture cluster (tests/fixtures/configs/tiny.yaml): local paths only, so a composed config names no shared-filesystem
+# store; nothing reads them unless a test builds a dataset.
+run_dir: /tmp/tiny/rundir/
+data_path_full: /tmp/tiny/data
+data_path: /tmp/tiny/data
+dataloader_workers: 0

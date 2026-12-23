@@ -1,0 +1,46 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# CI-size root on the release root: commonchem with the model shrunk to 2 layers x hidden 128
+# (4 heads x 32 in the two head groups of 2), a local cluster (no shared-filesystem store) and small packs. A test fixture, not a
+# release root. Everything else -- data / supervision / head-group routing / schedule / precision policy -- is the
+# release root's, so a test on this root exercises the config surface.
+#
+# The list-attention kernels are specialised to 24 heads x 128 (ChiConfig._validate_list_attn_kernel), so this root
+# runs the torch list path (routes.fused_list_attention: off).
+#
+# commonchem lives in configs/chi: compose with that dir on the search path. The default below is relative to the
+# repo root (the trainers' working directory); tests pass the absolute path (tests/config/__init__.py):
+#   initialize_config_dir(config_dir=<repo>/tests/fixtures/configs) + compose("tiny",
+#       overrides=["hydra.searchpath=[file://<repo>/configs/chi]"])
+defaults:
+  - commonchem
+  - override /cluster: local
+  - _self_
+
+hydra:
+  searchpath:
+    - file://configs/chi
+
+job:
+  run_name: tiny
+
+model:
+  hidden_size: 128
+  intermediate_size: 256
+  num_hidden_layers: 2
+  num_attention_heads: 4
+  head_dim: 32
+  head_group_sizes: [2, 2]                 # one radial gate per list head (2)
+  pairwise_disp_hidden_size: 64
+  disp_rbf_count: 8
+  routes: {fused_list_attention: off}
+
+data:
+  packing: {max_atoms_per_rank: 700, max_atoms_per_pack: 350}
+  loader: {num_workers: 0, prefetch_factor: null}
+
+training:
+  hooks:
+    cuda_graphs: {impl: none}
+  logging: {wandb: {enabled: false}}

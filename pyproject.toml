@@ -1,0 +1,121 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chi"
+version = "0.1.0"
+description = "Chi: training and inference of the Chi atomistic model on nvalchemi_models"
+requires-python = ">=3.13, <3.14"
+dependencies = [
+    "torch>=2.15,<2.16",  # below 2.15 the compiled training step runs part of the model eagerly; 2.16 removed torch.jit.script (cuequivariance_ops_torch)
+    "numpy",
+    "nvalchemi-models",  # minimum version: the first nvalchemi-models release that includes nvalchemi_models.models.chi
+    "nvalchemi-toolkit>=0.4.0,<0.5",  # 0.4.0 needs nvalchemi-toolkit-ops>=0.6,<0.7
+    "ase",
+    "hydra-core>=1.3.2",
+    "omegaconf>=2.3.0",
+    "wandb>=0.27.2",
+    "zarr>=3.2.0",
+    "numcodecs>=0.16.5",
+    "google-crc32c>=1.8.0",
+    "numba",
+]
+
+[project.optional-dependencies]
+# CUDA 13 runtime: the toolkit's `cu13` extra spelled out WITHOUT the extra itself, so torch / torchvision come only from the cu132 index
+# configured below (the model package's). The toolkit's own [tool.uv.sources] pointed that extra at the cu130 index and would conflict with it.
+cu13 = [
+    "nvalchemi-toolkit-ops[torch-cu13]>=0.6.0,<0.7.0; sys_platform != 'darwin'",
+    "nvidia-physicsnemo>=2.2.0; sys_platform != 'darwin'",
+    "cuequivariance-ops-torch-cu13>=0.8.0; sys_platform != 'darwin'",
+    "torch; sys_platform != 'darwin'",
+    "torchvision; sys_platform != 'darwin'",
+]
+
+# Megatron-Core trainer (chi.trainers.mcore). megatron-core is pinned by commit below: the trainer targets that commit's
+# megatron.training API. Transformer Engine builds from its sdist (about 10 min; set MAX_JOBS on small hosts).
+# TE loads libcurand from nvidia/cu13/lib; torch's cu132 wheels do not ship it.
+mcore = [
+    "megatron-core",
+    "transformer-engine[pytorch]==2.14.0",
+    "nvidia-curand>=10.4,<10.5; sys_platform == 'linux'",
+]
+
+[project.scripts]
+chi = "chi.trainers.toolkit.main:main"
+
+[tool.hatch.build.targets.wheel]
+sources = ["src"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.0.3",
+    "pre-commit>=4.0",
+    "ruff==0.15.12",  # the version pre-commit pins (ruff-pre-commit v0.15.12): one ruff for the hook and the env
+    "libcst",
+]
+
+[tool.uv]
+# PhysicsNeMo CUDA deps: placeholders on PyPI, real wheels on NVIDIA's index.
+index-strategy = "unsafe-best-match"
+# The cu13 build the model package locks (torch 2.15.0+cu132, cuequivariance 0.11.1; its uv.lock), no wider than tested. Constraints,
+# not overrides: an override replaces the requirement together with its [tool.uv.sources] index, and the lock then took torch from
+# PyPI. torchvision 0.29.1 is the newest on the cu132 index (0.29.0 pins torch==2.14.0; 0.29.1 needs torch>=2.14.0).
+# cuequivariance is not imported by chi: the model package pulls it in with open ranges (>=0.11.1,<1), and a fresh resolve picks 0.14.1,
+# whose ops package calls torch.jit.script at import (removed in torch 2.16). The pins keep the model package's own locked set;
+# they bind only uv (this repo's lock / uv sync), not a plain pip install.
+constraint-dependencies = [
+    "torch==2.15.0",
+    "torchvision==0.29.1",
+    "cuequivariance==0.11.1",
+    "cuequivariance-torch==0.11.1",
+    "cuequivariance-ops-torch-cu13==0.11.1",
+    "cuequivariance-ops-cu13==0.11.1",
+]
+override-dependencies = [
+    # python-hostlist (via physicsnemo) breaks the resolve; the toolkit drops it the same way.
+    "python-hostlist; sys_platform == 'never'",
+    # NCCL 2.30.7 (CX-8 / Spectrum-X minimum; torch 2.15 leaves nccl unpinned, so this is the floor we need, and what the model
+    # package's lock resolves).
+    "nvidia-nccl-cu13==2.30.7",
+]
+[tool.uv.extra-build-dependencies]
+# Puts the locked torch and the CUDA wheels into Transformer Engine's isolated build.
+transformer-engine-torch = [
+    { requirement = "torch", match-runtime = true },
+    "setuptools", "wheel", "pybind11", "ninja", "cmake", "packaging", "pydantic",
+    "importlib-metadata", "einops", "onnx", "onnxscript", "nvidia-ml-py", "nvdlfw-inspect",
+    "nvidia-cudnn-frontend>=1.29.0",
+    "nvidia-cuda-nvcc", "nvidia-cuda-crt", "nvidia-cuda-cccl", "nvidia-nvvm", "nvidia-cuda-runtime",
+    "nvidia-cudnn-cu13", "nvidia-nccl-cu13", "nvidia-cublas", "nvidia-cusparse",
+    "nvidia-cusolver", "nvidia-curand", "nvidia-cufft", "nvidia-nvtx",
+]
+
+[tool.uv.extra-build-variables]
+transformer-engine-torch = { NVTE_FRAMEWORK = "pytorch", NVTE_BUILD_USE_NVIDIA_WHEELS = "1" }
+
+[tool.uv.sources]
+# The toolkit and its ops package come from PyPI. The toolkit's own [tool.uv.sources] are not inherited; the CUDA indexes and cu13 wiring are ported here.
+# nvalchemi_models: the chi-model branch until a release includes the Chi model family.
+nvalchemi-models = { git = "https://github.com/EricZQu/nvalchemi-models.git", branch = "chi-model" }
+# 0.18.0rc0: the pinned commit.
+megatron-core = { git = "https://github.com/NVIDIA/Megatron-LM.git", rev = "69f3b340036ee02bb8cc164aa766509d2cba6689" }
+torch = [
+    { index = "pytorch-cu132", extra = "cu13", marker = "sys_platform != 'darwin'" },
+]
+torchvision = [
+    { index = "pytorch-cu132", extra = "cu13", marker = "sys_platform != 'darwin'" },
+]
+
+[[tool.uv.index]]
+name = "nvidia"
+url = "https://pypi.nvidia.com"
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

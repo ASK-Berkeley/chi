@@ -1,0 +1,12 @@
+# @package cluster
+# SPDX-License-Identifier: Apache-2.0
+#
+# Site paths: copy this file to cluster/<name>.yaml, fill run_dir (checkpoints, caches) and data_path_full (the Zarr dataset root),
+# and select it with `cluster=<name>`; or pass `cluster.data_path_full=... cluster.run_dir=...` on the command line.
+# Left null, a training run stops at start-up naming both keys (chi.config.runconfig.check_site_paths).
+run_dir: null
+data_path_full: null
+data_path: ${cluster.data_path_full}
+dataloader_workers: 8
+# where the node-local copy of the sampler index is staged (point it at local NVMe if /dev/shm is small or shared with NCCL / loader IPC)
+sampler_index_root: /dev/shm/sampler_index

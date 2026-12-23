@@ -1,0 +1,60 @@
+# Ruff configuration adapted from huggingface/transformers.
+# Adjusted for this repo: target-version=py312 (the uv env runs CPython 3.13, but
+# src/ must also run under Python 3.12, so nothing newer than 3.12 may land),
+# known-first-party=["chi"], and an `include` filter scoping lint to this repo's code.
+
+target-version = "py312"
+line-length = 119
+# Restrict isort's first-party SourceMatch detection to `src/` only.
+# Without this, gitignored runtime dirs at the repo root (wandb/, dist/, …)
+# get auto-classified as local packages locally but not in CI, causing
+# import-order verdicts to differ between the two environments.
+src = ["src"]
+# Scope: the package, its tests, the examples and the scripts.
+include = ["src/chi/**/*.py", "tests/**/*.py", "examples/**/*.py", "scripts/**/*.py"]
+
+[lint]
+select = [
+    "E",       # pycodestyle errors
+    "F",       # Pyflakes
+    "I",       # isort
+    "W",       # pycodestyle warnings
+    "UP",      # pyupgrade
+    "FURB",    # refurb
+    "SIM",     # flake8-simplify
+    "S110",    # bandit's try-except-pass rule
+    "C4",      # flake8-comprehensions
+    "C901",    # McCabe complexity
+    "RUF013",  # implicit Optional in type annotations when default is None
+    "PERF102", # dict.items() that discards either key or value
+    "PLC1802", # len calls on sequences in a boolean test context
+    "PLC0208", # iteration over a set literal of literals
+    "PIE794",  # duplicate field definitions in classes
+]
+ignore = [
+    "E501",   # line too long (handled by formatter)
+    "E741",   # ambiguous variable names: l, O, I
+    "SIM1",   # all SIM1XX rules
+    "SIM905", # static str.split calls replaceable with list literals
+    "UP015",  # redundant open mode arguments
+    "UP031",  # printf-style string formatting
+]
+extend-safe-fixes = [
+    "UP006", # generics that can be replaced per PEP 585
+]
+
+[lint.per-file-ignores]
+"__init__.py" = ["E402", "F401", "F403", "F811"]
+
+[lint.isort]
+lines-after-imports = 2
+known-first-party = ["chi"]
+
+[lint.mccabe]
+max-complexity = 75
+
+[format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+line-ending = "auto"

@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Water-distilled GRADIENT model (the 50M one): the small model's gradient twin trained on water droplets labelled by the 1.5B model.
+# Plain toolkit trainer (the labels are stored, no teacher pass); the DistillationStrategy path (training.distill.*) is for
+# on-the-fly / on-policy labels. 1 GPU; max_atoms_per_rank holds one 3072-atom pack (the largest droplet is 2988 atoms).
+#     training.hooks.init_from_checkpoint=<gradient twin native> \
+#     data.catalog.omol_biomolecules.splits.train.src=<train zarr> data.catalog.omol_biomolecules.splits.val.src=<val zarr>
+defaults:
+  - commonchem_gradft
+  - _self_
+
+job:
+  run_name: commonchem_water_distill_small
+
+model:
+  hidden_size: 768
+  intermediate_size: 3072
+  num_hidden_layers: 6
+  num_attention_heads: 8
+  head_group_sizes: [4, 4]
+
+data:
+  train:
+    augment_rotation: true
+    sampling:
+      type: explicit
+      entries:
+        - {dataset: omol_biomolecules, split: train, weight: 1}
+  val:
+    sampling:
+      type: temperature
+      temperature: 1.0
+      entries:
+        - {dataset: omol_biomolecules, split: val}
+  packing: {max_atoms_per_rank: 3072, max_atoms_per_pack: 3072}
+  loader: {num_workers: 4, prefetch_factor: 2}
+
+# 250 steps with the curve in the log / <save>/val_curve.jsonl (force MAE watched) and an overfitting stop after 2
+# non-improving validations (every 250-step checkpoint stays on disk for the best-checkpoint pick).
+training:
+  optimizer:
+    lr: 1.0e-4
+    min_lr: 1.0e-6
+    lr_decay_style: cosine
+    lr_warmup_iters: 300
+  schedule:
+    train_iters: 3000
+    eval_interval: 250
+    eval_iters: 0
+    full_validation: true
+    log_interval: 25
+  checkpoint:
+    save_interval: 250
+  hooks:
+    metrics: {enabled: true}
+    ema: {enabled: true, decay: 0.995}
+  logging:
+    wandb:
+      enabled: false
+    val_log: {enabled: true, patience: 2}

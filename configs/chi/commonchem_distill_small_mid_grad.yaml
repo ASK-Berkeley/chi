@@ -1,0 +1,66 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Distillation phase 2 for the 50M + 150M models in one toolkit job (multi-student: one gradient-teacher forward per batch
+# feeds both students; composite module, one optimizer / grad clip). The phase-1 config commonchem_distill_small_mid with the
+# switch's changes of commonchem_distill_large_grad (direct_forces false; supervision commonchemfull_efs_grad; the gradient teacher).
+# Warm start (optimizer / EMA restart; each student's distill_proj carried):
+#   1. phase 1 -> natives: python scripts/export_checkpoint.py --ckpt <phase1 run> --out <p1> (<p1>/<student>/ + students.json);
+#   2. direct -> gradient: python scripts/distill_phase2_convert.py --out <p2> --from <p1> --verify;
+#   3. training.hooks.init_from_checkpoint=<p2> (the directory: its students.json names each student's twin).
+defaults:
+  - commonchem_distill_small_mid
+  - override /supervision: commonchemfull_efs_grad
+  - _self_
+
+job:
+  run_name: commonchem_distill_small_mid_grad
+
+data:
+  packing: {max_atoms_per_rank: 19950, max_atoms_per_pack: 350}   # 57 packs / rank
+
+model:
+  direct_forces: false
+  routes:
+    fused_swiglu: auto
+    fused_norms: auto
+    compiled_force_vjp: true   # the compiled split with the hidden-loss cotangent, one region per student
+    force_vjp_cuda_graph: true   # one shared cudagraph step across the students
+
+# Optimizer / schedule as in commonchem_distill_large_grad.yaml.
+training:
+  schedule:
+    train_samples: null
+    train_iters: 1000000
+    eval_interval: 2000
+    eval_iters: 0
+    log_interval: 20
+    full_validation: true
+  optimizer:
+    lr: 1.0e-4
+    min_lr: 1.0e-6
+    lr_decay_style: cosine
+    lr_decay_samples: null
+    lr_decay_iters: 1000000
+    lr_warmup_samples: null
+    lr_warmup_iters: 1000
+    lr_warmup_init: 0.0
+    weight_decay: 0.01
+    clip_grad: 1.0
+  checkpoint:
+    save_before_wall_s: 420
+  logging:
+    cutoff_log_interval: 200
+  toolkit:
+    sharding: ddp
+  hooks:
+    envelope_init: null
+    lr_warmup_envelope: {peak_lr: 1.0e-12, warmup_iters: 0, decay_start_iters: 0, decay_end_iters: 1, decay_style: linear, min_lr_ratio: 0.0}   # frozen
+    grad_spike_skip: {factor: 15.0, loss_factor: 10.0, max_consecutive: 10}
+    resume: {override_opt_param_scheduler: true}
+    distill:
+      teacher_path: ./teacher_export
+      coef: 10
+      teacher_dataset_map: {omol_relax_v7: omol_relax_v7}   # identity map (an empty {} would merge with the base map)
+      teacher_prefetch: false
+      wandb_student_runs: false

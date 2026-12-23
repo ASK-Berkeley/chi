@@ -1,0 +1,165 @@
+# @package data.stats
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Fixed table of the normalisers the released models use. Do not regenerate by hand.
+# Family keys refreshed from structures with any free-atom |F| > 50 eV/A dropped; sigma = 1.4826*MAD;
+# sigma_F over atoms above the 0.01 eV/A floor; mu_S = pooled mean of the 6 Voigt comps, sigma_S = 1.4826*MAD
+# of the diagonal comps, both over frames with finite stress.
+# Only the family keys below changed (mu_E / sigma_E / sigma_F, plus mu_S / sigma_S where the family
+# carries stress); all other keys keep the values of the D3-subtracted table. Kept at base values: omc, odac, oc25.
+#
+#
+# `omc`, `odac`, `oc25` are fitted on the D3-subtracted `*_pbe` / `*_rpbe` stores. Pair with element_refs/commonchemfull_nod3.
+
+norm:
+  mad:
+    mu_E: 0.22361717480573332
+    sigma_E: 0.754390116787528
+    sigma_F: 0.22757909999999998
+    mu_S: 0.0
+    sigma_S: 1.0
+  mad_1p5_pbe:
+    mu_E: 0.14509499486404948
+    sigma_E: 0.6172700334433237
+    sigma_F: 0.21917968696653842
+    mu_S: -0.02995194424129163
+    sigma_S: 0.035987684445918655
+  mad_1p5_r2scan:
+    mu_E: 0.9418234820937436
+    sigma_E: 1.554112583887124
+    sigma_F: 0.2389520424181118
+    mu_S: 0.004683617423979746
+    sigma_S: 0.045315046474789046
+  mpaloe:
+    mu_E: 0.29898912757143364
+    sigma_E: 0.8499094851630542
+    sigma_F: 0.19317799714860226
+    mu_S: -0.010908148011861471
+    sigma_S: 0.05787456773769379
+  matpes_pbe:
+    mu_E: 0.16424652243686066
+    sigma_E: 0.7222474415560185
+    sigma_F: 0.25379846378705684
+    mu_S: -0.00456531623001815
+    sigma_S: 0.02051299763251959
+  matpes_r2scan:
+    mu_E: 0.14355584265696325
+    sigma_E: 0.785414160068931
+    sigma_F: 0.3715329913736398
+    mu_S: -0.002458492802324069
+    sigma_S: 0.025159149748386053
+  oc20:
+    mu_E: 0.03171634782647042
+    sigma_E: 0.2004544080818859
+    sigma_F: 0.06693443903123843
+    mu_S: 0.0
+    sigma_S: 1.0
+  oc22_pbe:
+    mu_E: 0.028248074968882046
+    sigma_E: 0.20958590459540777
+    sigma_F: 0.05290836806587125
+    mu_S: 0.0
+    sigma_S: 1.0
+  oc22_pbe_u:
+    mu_E: 0.024440083890096203
+    sigma_E: 0.15869446651731295
+    sigma_F: 0.058562699999999995
+    mu_S: 0.0
+    sigma_S: 1.0
+  oc25:
+    mu_E: 0.01798325784408236
+    sigma_E: 0.17145959920115683
+    sigma_F: 0.43019146502092476
+    mu_S: 0.0
+    sigma_S: 1.0
+  odac:
+    mu_E: 0.004001922280750578
+    sigma_E: 0.03133564727798716
+    sigma_F: 0.01830432070302777
+    mu_S: 0.0
+    sigma_S: 1.0
+  omc:
+    mu_E: 0.0013869897083729986
+    sigma_E: 0.028473503880986406
+    sigma_F: 0.03394215930663049
+    mu_S: -0.0023021806619333185
+    sigma_S: 0.0014665369522757828
+  omat_pbe:
+    mu_E: 0.25048581154811467
+    sigma_E: 0.6669013410105954
+    sigma_F: 0.7268631883915054
+    mu_S: -0.012465442278316273
+    sigma_S: 0.017240995110345186
+  omat_pbe_u:
+    mu_E: 0.1471436491541842
+    sigma_E: 0.7408943447191695
+    sigma_F: 0.8873361
+    mu_S: -0.0147692794
+    sigma_S: 0.02211
+  omol:
+    mu_E: 0.26770685988061305
+    sigma_E: 0.25631466494238947
+    sigma_F: 0.3348773272555901
+    mu_S: 0.0
+    sigma_S: 1.0
+  opoly26:
+    mu_E: 0.0015062812681160922
+    sigma_E: 0.029049474023720805
+    sigma_F: 0.5309981080727022
+    mu_S: 0.0
+    sigma_S: 1.0
+  mptrj:
+    mu_E: 0.17425447149881299
+    sigma_E: 0.6301056821209259
+    sigma_F: 0.0467019
+    mu_S: -0.00088974
+    sigma_S: 0.003552
+  mptrj_pbe:
+    mu_E: 0.21229184740629917
+    sigma_E: 0.5685474318364391
+    sigma_F: 0.058462314549833534
+    mu_S: -0.000815119732105168
+    sigma_S: 0.003480524671240586
+  omol_4M:
+    mu_E: 0.14302522819268082
+    sigma_E: 0.26264075524271924
+    sigma_F: 0.3031917
+    mu_S: 0.0
+    sigma_S: 1.0
+  qcell_pbe0_mbd:
+    mu_E: 0.0011400527673226157
+    sigma_E: 0.0186587851719708
+    sigma_F: 0.2112705
+    mu_S: 0.0
+    sigma_S: 1.0
+  qcell_pbe0_mbd_nl:
+    mu_E: 0.05969441021678089
+    sigma_E: 0.09565079836284703
+    sigma_F: 0.44255609999999995
+    mu_S: 0.0
+    sigma_S: 1.0
+  ai2bmd:
+    mu_E: -0.0029742981850792256
+    sigma_E: 0.0528107892252307
+    sigma_F: 0.5952639
+    mu_S: 0.0
+    sigma_S: 1.0
+  salex25:
+    mu_E: 0.07730629505258808
+    sigma_E: 0.4448027325501314
+    sigma_F: 0.0037064999999999997
+    mu_S: -0.0013206169
+    sigma_S: 0.002417
+  salex25_pbe:
+    mu_E: 0.07801331186734417
+    sigma_E: 0.41671837505481624
+    sigma_F: 0.08553579223304987
+    mu_S: -0.0012663348527938716
+    sigma_S: 0.00243632131079743
+  gems:
+    mu_E: 0.055152304592793897
+    sigma_E: 0.16197550513653475
+    sigma_F: 1.0578351
+    mu_S: 0.0
+    sigma_S: 1.0

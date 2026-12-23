@@ -1,0 +1,102 @@
+# @package model
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# ~1.66B model: the 1.5B backbone (hidden 2048, 20 layers) with 24 heads x 128 (attention width 3072 on the
+# 2048 residual; the extra width sits in the QKV / output projections) on the lattice-image LIST path:
+#   * image list at a 6 A clamp, pairs without an in-cutoff image HARD-masked (no e^m leakage);
+#   * per-image radial gate, 4 Gaussian shells x real SH l<=3 (64 channels), one gate per list head;
+#   * log-sum-exp pair bias over images; dir-value with the 19 l<=3 monomials (raw A, cubic 1/36),
+#     image-averaged with the gate's weights; no content gates, no LSE readout, no centring, no QK-gain decay;
+#     envelope bias, no gate / dir-value) that only the molecular slot uses (head_group_slots in the root).
+# Heads: 24 x 128 as 12 + 12, so each TP-8 rank holds the same list / dense mix; hidden kept at 2048.
+# Frozen RBF grid (a learnable grid is prone to collapse over long runs), the molecular 30 A group.
+# Embedding = list moments at 6 A for all samples.
+#
+# SELF-CONTAINED: every model value is set in this file; it inherits nothing. The architecture lives here; the recipe (cutoff inits,
+# embedding groups, head-group routing, kernels, head numerics) lives in the root,
+# configs/chi/commonchem.yaml. Dead backbone knobs (GQA, dropout, init methods, the gate stride /
+# groups / fold, the dir-value gates / lse / length scale / exact gate, ...) are not set here:
+# their values are the code defaults.
+
+# ---- shape
+hidden_size: 2048
+intermediate_size: 8192
+num_hidden_layers: 20
+num_attention_heads: 24
+head_dim: 128
+rms_norm_eps: 1.0e-6
+max_num_elements: 110
+use_transformer_engine: true
+
+# ---- lattice-image list
+# 1024 is pinned on purpose: the model package's own run-time default is 256, too small for the training data below.
+lattice_max_neighbors: 1024          # OC slabs need ~1.1k at 12 A; ~0.5k at 6 A on OMat; raises LatticeOverflowError
+# how the list builder reports a row with more images than lattice_max_neighbors: sync = host read right after the
+# list kernel; deferred = pinned copy + event, raised a step late (no host sync). The root sets deferred.
+lattice_overflow_check: sync
+envelope_cutoff_max: 6.0
+# per-image radial gate: 4 shells x real SH l<=3, one gate per list head, logit clamped at +-10
+attn_radial_gate: 4
+attn_radial_gate_lmax: 3
+attn_radial_gate_clamp: 10.0
+# the radial gate's clamp (the only one): identity up to |s| = 8, C1 tanh onto +-10 beyond.
+# content logit tapered over the last attn_cutoff_delta A, the gate tapered per image (list_attention.cutoff_taper);
+# attn_logit_cap: identity to |x| = cap - 2 then a tanh knee onto +-cap. attn_cutoff_delta must stay in every run
+# config: a model block without it predates the smooth cutoff and raises.
+attn_cutoff_delta: 0.5
+attn_logit_cap: 10.0
+# dir-value: the 19 l<=3 monomials in raw A (cubic 1/36), bf16 pair value, image-averaged with the gate's weights
+attn_dir_value: true
+attn_dir_value_lmax: 3
+attn_dir_value_cubic_scale: 0.027777777777777776
+
+# ---- head groups and envelopes
+head_cutoff_caps: [6.0, 30.0]
+head_group_sizes: [12, 12]
+head_group_cutoff_init: [5.0, 29.0]   # the dense 30 A group starts wide; the default min(init, cap - 1) would start it at 5 A
+learnable_cutoff_init: 5.0
+linear_bias_min_value: -23.0
+
+# ---- layer-0 displacement embedding: l=0 / l=1 moments of the radial-weighted neighbour density
+disp_rbf_count: 32
+pairwise_disp_hidden_size: 128
+embedding_learnable_cutoff_init: 5.0
+
+# ---- heads
+regress_forces: true
+regress_stress: true
+direct_forces: true
+head_intermediate_scale: 2.0
+linear_gemm_impl: torch
+# muP-style output multiplier of the head down projection (null = off; ChiConfig.head_down_mult)
+head_down_mult: null
+head_down_mult_ref_fan_in: 4096
+# ---- training routes: which of the model package's training routes a run turns on (off or false: not passed).
+# fused_list_attention: off | auto | kernel (gradient heads on CUDA always run the kernel and refuse off);
+# fused_image_lists: off | auto | kernel (the step's periodic image lists on the CuTe builder; off = the torch reference loop);
+# fused_head_gemm: off | auto | kernel (the stacked heads' six_term GEMMs on the CuTe kernel; off = the torch reference product);
+# double_backward: off | auto | kernel | reference (gradient heads only; off = the torch reference);
+# fused_norms / fused_swiglu / fast_weight_gradient: off | auto | kernel;
+# bf16_backbone: the bf16 backbone with the fp32 residual stream (the default class; refused with linear_gemm_impl bf16w);
+# compiled_force_vjp: gradient heads only, the compiled chain-rule split;
+# force_vjp_cuda_graph: cudagraph trees on the compiled vjp head region (launch-bound small batches gain the most). On by
+#   default with guards (falls back un-graphed, one warning, when the pool would not fit or shapes exceed the first 4 recorded);
+# direct_step_cuda_graph: cudagraph trees on the compiled train forward of the DIRECT heads (toolkit trainer), same guards.
+routes:
+  fused_list_attention: auto
+  fused_image_lists: auto
+  fused_head_gemm: auto
+  double_backward: auto
+  fused_norms: "off"
+  fused_swiglu: "off"
+  fast_weight_gradient: "off"
+  bf16_backbone: false
+  compiled_force_vjp: false
+  force_vjp_cuda_graph: true
+  direct_step_cuda_graph: true
+
+# ---- kernels
+# kernel_precision: bf16 (list attention fwd / bwd; the default class) | six_term (the pair kernels + their
+# double backward; the high-precision class, with linear_gemm_impl bf16w);
+kernel_precision: bf16
