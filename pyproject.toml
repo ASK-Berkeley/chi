@@ -32,6 +32,7 @@ cu13 = [
     "nvalchemi-toolkit-ops[torch-cu13]>=0.6.0,<0.7.0; sys_platform != 'darwin'",
     "nvidia-physicsnemo>=2.2.0; sys_platform != 'darwin'",
     "cuequivariance-ops-torch-cu13>=0.8.0; sys_platform != 'darwin'",
+    "nvidia-cutlass-dsl[cu13]>=4.9.0,<5.0; sys_platform != 'darwin'",  # the CUDA 13 DSL libraries (the default is cu12)
     "torch; sys_platform != 'darwin'",
     "torchvision; sys_platform != 'darwin'",
 ]
