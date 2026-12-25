@@ -79,6 +79,7 @@ class ToolkitBatchSampler(Sampler[list[int]]):
         cache_key: str | None = None,
         staging_root: str | None = None,
         require_staged_index: bool = False,
+        cache_key_fields: dict[str, Any] | None = None,
     ) -> None:
         if max_atoms_per_rank <= 0:
             raise ValueError(f"max_atoms_per_rank must be positive; got {max_atoms_per_rank}.")
@@ -116,6 +117,8 @@ class ToolkitBatchSampler(Sampler[list[int]]):
         # Optional shared-memory index cache: epoch index loaded into /dev/shm
         # (one copy per node) instead of a per-rank list. See chi.data.index_cache.
         self.index_cache_dir = index_cache_dir
+        # the fields cache_key hashes (chi.data.index_cache.cache_key_fields): saved with a built index, compared on a miss
+        self.cache_key_fields = cache_key_fields
         self.cache_key = cache_key
         # ``cluster.sampler_index_root`` and ``data.packing.require_staged_index`` (see the refusal in _load_or_prepare_batches)
         self.staging_root = staging_root
@@ -185,7 +188,17 @@ class ToolkitBatchSampler(Sampler[list[int]]):
         """
         if self.index_cache_dir is None:
             # Inline build is the one permutation, identical on every rank.
-            return self._prepare_batches()
+            if not self.shuffle:  # validation / test: small, exact, never cached
+                return self._prepare_batches()
+            from .. import startup
+
+            with startup.stage(
+                "sampler index",
+                f"epoch {self.epoch}: building on every rank (data.packing.index_cache_dir is null, nothing is cached)",
+            ) as out:
+                batches = self._prepare_batches()
+                out["detail"] = f"{len(batches):,} batches on rank {self.rank}"
+            return batches
         from .index_cache import SharedIndexUnavailable
         from .index_kernels import build_index
         from .shared_index_store import load_shared_index
@@ -216,6 +229,7 @@ class ToolkitBatchSampler(Sampler[list[int]]):
                 # is in flight rather than sleeping into others' collective watchdog.
                 probe=not collective,
                 staging_root=self.staging_root,
+                key_fields=self.cache_key_fields,
             )
             if shared is None:
                 failure = f"no shared index staged for epoch {self.epoch} at {self.index_cache_dir}"

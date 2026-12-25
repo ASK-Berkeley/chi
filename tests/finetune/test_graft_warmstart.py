@@ -105,16 +105,16 @@ def test_the_written_checkpoint_warm_starts_a_gradient_train_module(tmp_path):
         assert torch.equal(tm.potential.state_dict()[k], v), k
 
 
-def test_dataset_renames_and_a_mismatched_run_construction(tmp_path):
+def test_a_mismatched_run_construction_is_refused(tmp_path):
     path, _direct = _direct_native(tmp_path, ds="old_ds")
-    twin, _ = graft_tool.gradient_construction(
-        ChiModel.from_checkpoint(path, device="cpu").config, {"old_ds": "new_ds"}
-    )
-    assert twin.dataset_list == ["new_ds"] and twin.heads["ef_stack"]["slots"][0]["datasets"] == ["new_ds"]
-    _rep, lines = graft_tool.graft(path, str(tmp_path / "g.safetensors"), renames={"old_ds": "new_ds"}, check=True)
+    twin, _ = graft_tool.gradient_construction(ChiModel.from_checkpoint(path, device="cpu").config)
+    assert twin.dataset_list == ["old_ds"] and twin.heads["ef_stack"]["slots"][0]["datasets"] == ["old_ds"]
+    _rep, lines = graft_tool.graft(path, str(tmp_path / "g.safetensors"), check=True)
     assert lines and not any("FAIL" in line for line in lines), lines
     with pytest.raises(ValueError, match="differs"):
         graft_tool.check_constructions(twin, twin.model_copy(update={"hidden_size": 128}))
+    with pytest.raises(ValueError, match="differs"):  # another dataset name is a different construction, not a rename
+        graft_tool.check_constructions(twin, twin.model_copy(update={"dataset_list": ["new_ds"]}))
 
 
 def test_init_from_a_checkpoint_of_another_construction_names_both_sides(tmp_path):
@@ -127,3 +127,27 @@ def test_init_from_a_checkpoint_of_another_construction_names_both_sides(tmp_pat
     msg = str(err.value)
     assert "1 head slots / 1 datasets" in msg and "1 head slots / 2 datasets" in msg, msg
     assert "cut_release_slot.py" in msg and "graft_direct_to_gradient.py" in msg, msg
+
+
+def test_a_run_config_that_names_the_head_stack_otherwise_grafts_by_slot(tmp_path):
+    # --config: the gradient run names its stack from its supervision spec (grad_efs_stack), the direct release keeps efs_stack;
+    # a direct and a gradient stack never share a key set, so the name-only alignment of init_from_checkpoint cannot pair them
+    path, direct = _direct_native(tmp_path)
+    twin, _ = graft_tool.gradient_construction(direct.config)
+    target = twin.model_copy(update={"heads": {"grad_ef_stack": twin.heads["ef_stack"]}})
+    graft_tool.check_constructions(twin, target)
+    heads = graft_tool.head_renames(twin, target)
+    assert heads == {"ef_stack": "grad_ef_stack"}
+    network = tiny_network(target, seed=9)
+    with pytest.raises(KeyError, match="grad_ef_stack"):
+        graft_tool.graft_state(direct.potential.state_dict(), network)
+    state, rep = graft_tool.graft_state(direct.potential.state_dict(), network, heads=heads)
+    assert sorted(rep.sliced) == ["heads.grad_ef_stack.head.down_W", "heads.grad_ef_stack.head.down_b"]
+    w_d = direct.potential.heads["ef_stack"].head.down_W
+    assert torch.equal(
+        state["heads.grad_ef_stack.head.down_W"][..., 0],
+        w_d[..., 0].to(state["heads.grad_ef_stack.head.down_W"].dtype),
+    )
+    other = twin.model_copy(update={"heads": {"grad_ef_stack": {**twin.heads["ef_stack"], "slots": []}}})
+    with pytest.raises(ValueError, match="head groups differ"):
+        graft_tool.head_renames(twin, other)

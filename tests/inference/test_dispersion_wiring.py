@@ -72,7 +72,7 @@ def recorder(monkeypatch):
 
 
 def potential(preset="omc", dispersion="none"):
-    pot = ChiPotential(StubModel(preset), optimized=False, dispersion=dispersion)
+    pot = ChiPotential(StubModel(preset), backend="torch", dispersion=dispersion)
     ref = base_outputs()
     pot._predictors[frozenset({"energy", "forces", "stress"})] = lambda m: dict(ref)
     pot._predictors[frozenset({"energy", "forces"})] = lambda m: {k: ref[k] for k in ("energy", "forces")}
@@ -151,7 +151,7 @@ def test_auto_follows_select_preset(recorder):
 def test_unknown_value_raises_at_construction():
     for bad in ("d3", "omc", "AUTO", ""):
         with pytest.raises(ValueError, match="unknown dispersion"):
-            ChiPotential(StubModel("omc"), optimized=False, dispersion=bad)
+            ChiPotential(StubModel("omc"), backend="torch", dispersion=bad)
 
 
 def test_unavailable_raises_at_the_first_active_call_not_at_construction(monkeypatch):

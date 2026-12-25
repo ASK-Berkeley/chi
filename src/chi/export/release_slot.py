@@ -23,7 +23,7 @@ from typing import Any
 import torch
 
 
-__all__ = ["SlotCutError", "cut_slot", "slot_root_files", "write_slot_base"]
+__all__ = ["SlotCutError", "cut_slot", "restrict_to_dataset", "slot_root_files", "write_slot_base"]
 
 SLOT_STACK = ("gate_W", "up_W", "down_W", "down_b")  # dim 0 = slot
 SLOT_VECTORS = ("coefficients",)  # (K,)
@@ -73,10 +73,13 @@ def _release(path: str):
 
 def _folded_state(model, cfg: dict, preset: str) -> tuple[dict[str, torch.Tensor], str | None]:
     """The network state that serves ``preset``: the base weights, the preset's LoRA adapter folded in (CPU, the serving fold)."""
-    from nvalchemi_models.models.chi._presets import resolve_preset
+    from nvalchemi_models.models.chi._presets import PresetError, resolve_preset
     from nvalchemi_models.models.chi.training import fold_adapters
 
-    p = resolve_preset(cfg, preset)
+    try:
+        p = resolve_preset(cfg, preset)
+    except PresetError as e:
+        raise SlotCutError(f"{e} (presets of this file: {', '.join(sorted(cfg['presets']))})") from e
     state = {k: v.detach().cpu().clone() for k, v in model.potential.state_dict().items()}
     variant = p.variant if p.exclusive else None  # a base / head-only preset: no adapter
     if variant is not None:
@@ -174,6 +177,64 @@ def write_slot_base(path: str, preset: str, out_path: str) -> dict[str, Any]:
     return info
 
 
+def restrict_to_dataset(path: str, dataset: str, out_path: str) -> None:
+    """Rewrite the native checkpoint ``path`` (a 1-slot model, no presets) so that it holds ONLY ``dataset``, and save it as ``out_path``.
+
+    A file without presets serves dataset id 0 of ``sorted(dataset_list)`` when the caller names none, and a cut keeps every dataset of its
+    slot. A student trained on one dataset of the slot must therefore carry that dataset alone, or ``ChiPotential.from_checkpoint(path)``
+    serves another dataset's normaliser, element references and embedding row. Same row selection as :func:`cut_slot`."""
+    from nvalchemi_models.models.chi import ChiConfig, ChiModel
+
+    model = ChiModel.from_checkpoint(path, device="cpu")
+    cfg = model.config.model_dump()
+    names = sorted(set(cfg["dataset_list"]))
+    if dataset not in names:
+        raise SlotCutError(f"{path}: no dataset {dataset!r} (it has {', '.join(names)})")
+    ((stack_name, stack),) = cfg["heads"].items()
+    if len(stack["slots"]) != 1:
+        raise SlotCutError(f"{path}: {len(stack['slots'])} head slots; one slot is supported")
+    keep = {dataset}
+    new = {key: copy.deepcopy(v) for key, v in cfg.items() if key not in DERIVED}
+    new["dataset_list"] = [d for d in cfg["dataset_list"] if d in keep]
+    slot = copy.deepcopy(stack["slots"][0])
+    slot["datasets"] = [dataset]
+    norm = slot.get("energy_normalizer")
+    if norm:  # the per-dataset statistics and element references name the datasets too: keep the one
+        norm["dataset_stats"] = {d: v for d, v in (norm.get("dataset_stats") or {}).items() if d == dataset}
+        norm["default_dataset"] = dataset
+    refs = slot.get("energy_element_references")
+    if refs:
+        refs["dataset_element_references"] = {
+            d: v for d, v in (refs.get("dataset_element_references") or {}).items() if d == dataset
+        }
+        refs["default_dataset"] = dataset
+    new["heads"] = {stack_name: {**copy.deepcopy(stack), "slots": [slot]}}
+    groups = dict(cfg.get("dataset_embedding_groups") or {})
+    new["dataset_embedding_groups"] = {d: g for d, g in groups.items() if d in keep} or None
+    if cfg.get("head_group_datasets") is not None:
+        new["head_group_datasets"] = {d: v for d, v in cfg["head_group_datasets"].items() if d in keep}
+    old_g = sorted({groups.get(d, d) for d in names})
+    new_g = sorted({groups.get(d, d) for d in keep})
+    if len(new_g) == 1 and len(old_g) > 1:
+        new["dataset_embedding_single_group"] = True
+    ds_idx = torch.tensor([names.index(dataset)])
+    g_idx = torch.tensor([old_g.index(g) for g in new_g])
+    state = {}
+    for key, t in model.potential.state_dict().items():
+        leaf = key.rsplit(".", 1)[-1]
+        t = t.detach().cpu()
+        if key.startswith("heads.") and leaf in SLOT_DATASET_TABLES:
+            state[key] = t.index_select(1, ds_idx).clone()
+        elif key.endswith("dataset_embedding.weight"):
+            state[key] = t.index_select(0, g_idx).clone()
+        else:
+            state[key] = t.clone()
+    out = ChiModel(ChiConfig(**new), serving=model.serving, device="cpu")
+    out.potential.load_state_dict(state, strict=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    out.save_checkpoint(out_path)
+
+
 def _yaml(obj: Any, indent: int = 0) -> str:
     """A small block-style YAML writer (dicts / lists / scalars; floats round-trip with repr)."""
     pad = "  " * indent
@@ -207,14 +268,23 @@ def _scalar(v: Any) -> str:
     return str(v) if isinstance(v, int) or str(v).replace("_", "").replace("-", "").isalnum() else repr(str(v))
 
 
+PRECISION_CLASSES = {
+    "default": "commonchem_gradft",
+    "high": "commonchem_gradft_high_precision",
+}  # class -> training root
+
+
 def slot_root_files(
     state: dict[str, torch.Tensor],
     info: dict[str, Any],
     name: str,
     *,
+    free_datasets: tuple[str, ...] = (),
     train_store: str = "/path/to/your_train_store",
     val_store: str = "/path/to/your_val_store",
     base_checkpoint: str = "/path/to/slot_base.safetensors",
+    full: bool = False,
+    precision_class: str | None = None,
 ) -> dict[str, str]:
     """The 1-slot fine-tune root for a cut (``{path relative to configs/chi/: text}``):
 
@@ -224,7 +294,32 @@ def slot_root_files(
       training root inherits stays valid; the cut's datasets map into it by name), the embedding groups and head-group selection as
       in the release file, ``new_slot.into`` = the slot, the LoRA of the shipped OMol adapter, train / val stores
       ``train_store`` / ``val_store`` and the base ``base_checkpoint`` (the :func:`write_slot_base` output); the defaults are
-      placeholder paths to edit, or to override on the command line (``data.catalog.<dataset>.splits.train.src=...``)."""
+      placeholder paths to edit, or to override on the command line (``data.catalog.<dataset>.splits.train.src=...``).
+
+    ``full``: the root of a FULL fine-tune instead (``freeze_backbone: false``, no LoRA: the backbone and this slot train) with a lower,
+    conservative learning rate; its export is one standalone file serving the preset. Both roots record the release file and preset
+    (``training.finetune.base.release`` / ``.preset``), the export's preset and identity source.
+
+    ``precision_class``: ``"default"`` (the bf16 backbone, the training root ``commonchem_gradft``) or ``"high"`` (the
+    high-precision class, ``commonchem_gradft_high_precision``). ``None`` picks per mode: a LoRA root trains in the default class
+    (the r2SCAN recipe gives the same test errors there, about 2.4x faster per step); a full root in the high-precision class, so
+    the run starts exactly at the release (the default class rounds the backbone to bf16 before the first step).
+
+    ``free_datasets``: release datasets left out of ``data.dataset_order`` (and of the dataset-keyed maps of the root), so that a
+    ``training.finetune.new_slot`` may train a new slot on a dataset of that name (the release already serves it with another
+    slot). A dataset of the cut itself cannot be freed."""
+    cls = precision_class or ("high" if full else "default")
+    if cls not in PRECISION_CLASSES:
+        raise SlotCutError(f"precision_class {precision_class!r}: one of {sorted(PRECISION_CLASSES)}")
+    free = set(free_datasets)
+    unknown = sorted(free - set(info["release_dataset_list"]))
+    if unknown:
+        raise SlotCutError(
+            f"free_datasets {unknown}: not datasets of the release file ({sorted(info['release_dataset_list'])})"
+        )
+    own = sorted(free & set(info["datasets"]))
+    if own:
+        raise SlotCutError(f"free_datasets {own}: datasets of the cut slot {info['slot']!r} itself cannot be freed")
     spec, head = info["slot_spec"], info["release_head"]
     dss = info["datasets"]  # sorted: the cut's dataset ids
     e_mean = [k for k in state if k.endswith("energy_transform.normalizer.mean_table")]
@@ -291,13 +386,50 @@ def slot_root_files(
         f"# Written by chi.export.release_slot.slot_root_files for preset {info['preset']!r} (slot {slot!r}): numbers from the"
         " release file.\n"
     )
+    other = "high" if cls == "default" else "default"
+    root_hdr = (
+        hdr
+        + (
+            f"# Precision class: {cls} ({PRECISION_CLASSES[cls]}). For the {other} class, cut again with --precision-class {other}"
+            f" (scripts/cut_release_slot.py) or set the first defaults entry to {PRECISION_CLASSES[other]}.\n"
+        )
+        + (
+            f"# Full fine-tune: the backbone and slot {slot!r} train; scripts/export_finetune_variant.py --adapter <run>/iter_N --out"
+            " <file> --name <name> writes one standalone file serving the preset. The learning rate is a conservative starting point,"
+            " not tuned.\n"
+            if full
+            else ""
+        )
+    )
+    finetune: dict[str, Any] = {
+        "enabled": True,
+        "base": {"checkpoint": base_checkpoint, "release": info["release"], "preset": info["preset"]},
+    }
+    if full:
+        finetune["freeze_backbone"] = False
+    else:
+        finetune["lora"] = {
+            "enabled": True,
+            "rank": 64,
+            "alpha": 128.0,
+            "targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+            "per_target": {t: {"rank": 51, "alpha": 102.0} for t in ("gate_proj", "up_proj", "down_proj")},
+        }
+    finetune.update(save_mode="adapter", new_slot={"into": slot})
     tr = info["train_dataset"]
     kind = str(head.get("kind"))
     if kind not in _KINDS:
         raise SlotCutError(f"head stack kind {kind!r}: not one of {sorted(_KINDS)}")
     direct, stress = _KINDS[kind]
     root = {
-        "defaults": ["commonchem_gradft_high_precision", {"override supervision": name}, "_self_"],
+        # release_slot/reset_dataset_maps: the training root's dataset-keyed maps are nulled, so the release's maps below
+        # replace them (a Hydra merge would keep the training root's entries for datasets this release file does not have)
+        "defaults": [
+            PRECISION_CLASSES[cls],
+            {"release_slot": "reset_dataset_maps"},
+            {"override supervision": name},
+            "_self_",
+        ],
         "model": {
             # the release's architecture (the run builds the network from the run config: it must be the base's)
             **{k: list(v) if isinstance(v, tuple) else v for k, v in info["architecture"].items()},
@@ -305,16 +437,16 @@ def slot_root_files(
             "regress_stress": stress,
             "head_group_slots": None,
             "head_group_datasets": info.get("head_group_datasets") or {},
-            # a fine-tune refuses the vjp cudagraph route at config load
-            "gradient_vjp_cudagraph": False,
         },
         "job": {"run_name": name},
         "data": {
-            "dataset_order": list(info["release_dataset_list"]),
+            "dataset_order": [d for d in info["release_dataset_list"] if d not in free],
             # the training root's per-dataset force filter names datasets outside this slot: off (the user's data is theirs to clean)
             "filters": {"fmax": None},
             "canonical_cell": bool(info["pbc_canonical_cell"]),
-            "dataset_embedding_groups": info.get("release_embedding_groups") or {},
+            "dataset_embedding_groups": {
+                d: g for d, g in (info.get("release_embedding_groups") or {}).items() if d not in free
+            },
             "catalog": {
                 tr: {
                     "splits": {
@@ -336,8 +468,8 @@ def slot_root_files(
                 "log_interval": 10,
             },
             "optimizer": {
-                "lr": 1.0e-4,
-                "min_lr": 1.0e-5,
+                "lr": 1.0e-5 if full else 1.0e-4,
+                "min_lr": 1.0e-6 if full else 1.0e-5,
                 "lr_decay_style": "cosine",
                 "lr_decay_iters": 3000,
                 "lr_warmup_iters": 50,
@@ -345,22 +477,10 @@ def slot_root_files(
             },
             "checkpoint": {"save_interval": 500, "load": None},
             "logging": {"wandb": {"enabled": False}},
-            "finetune": {
-                "enabled": True,
-                "base": {"checkpoint": base_checkpoint},
-                "lora": {
-                    "enabled": True,
-                    "rank": 64,
-                    "alpha": 128.0,
-                    "targets": ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
-                    "per_target": {t: {"rank": 51, "alpha": 102.0} for t in ("gate_proj", "up_proj", "down_proj")},
-                },
-                "save_mode": "adapter",
-                "new_slot": {"into": slot},
-            },
+            "finetune": finetune,
         },
     }
     return {
         f"supervision/{name}.yaml": "# @package supervision\n" + hdr + _yaml(sup) + "\n",
-        f"{name}.yaml": hdr + _yaml(root) + "\n",
+        f"{name}.yaml": root_hdr + _yaml(root) + "\n",
     }

@@ -4,7 +4,7 @@
 The gradient run loads the result as a warm start (fresh optimizer, fresh schedule)::
 
     python scripts/graft_direct_to_gradient.py --direct <direct.safetensors> --out <gradient.safetensors> \\
-        [--config configs/chi/<gradient root>.yaml [hydra overrides ...]] [--dataset-rename old=new ...] [--verify]
+        [--config configs/chi/<gradient root>.yaml [hydra overrides ...]] [--verify]
     python -m chi.trainers.toolkit.main -c configs/chi/<gradient root>.yaml training.hooks.init_from_checkpoint=<gradient.safetensors>
 
 THE GRADIENT CONSTRUCTION. Without ``--config`` it is the direct model's own construction with every ``stacked_direct_*`` head group
@@ -51,28 +51,13 @@ _NAME_FIELDS = ("model_name", "model_version", "model_id")
 _RELEASE_FIELDS = ("variants", "presets", "format_version", "iso_atom_refs", *_NAME_FIELDS)
 
 
-def _rename(obj: Any, renames: dict[str, str]) -> Any:
-    if isinstance(obj, dict):
-        return {renames.get(k, k) if isinstance(k, str) else k: _rename(v, renames) for k, v in obj.items()}
-    if isinstance(obj, list | tuple):
-        return [_rename(x, renames) for x in obj]
-    if isinstance(obj, str):
-        return renames.get(obj, obj)
-    return obj
-
-
-def gradient_construction(direct: Any, renames: dict[str, str] | None = None) -> tuple[Any, list[str]]:
-    """``(the gradient twin's ChiConfig, the converted head groups)`` of a direct ChiConfig (see the module docs); ``renames``
-    (``{old dataset: new dataset}``) renames datasets everywhere in the record."""
+def gradient_construction(direct: Any) -> tuple[Any, list[str]]:
+    """``(the gradient twin's ChiConfig, the converted head groups)`` of a direct ChiConfig (see the module docs)."""
     from nvalchemi_models.models.chi import ChiConfig
 
     fields = direct.model_dump()
     for key in _NAME_FIELDS:  # the twin is a training seed, not the release it came from
         fields.pop(key, None)
-    if renames:
-        for key in ("dataset_list", "dataset_embedding_groups", "head_group_datasets", "heads"):
-            if fields.get(key) is not None:
-                fields[key] = _rename(fields[key], renames)
     heads = copy.deepcopy(fields.get("heads") or {})
     groups: list[str] = []
     for name, spec in heads.items():
@@ -127,6 +112,25 @@ def check_constructions(twin: Any, target: Any) -> None:
         raise ValueError(f"the gradient run config still has direct head groups {bad}")
 
 
+def head_renames(twin: Any, target: Any) -> dict[str, str]:
+    """``{direct head group: gradient run head group}``. A run config names its head stack from its supervision spec (a gradient
+    run's ``grad_efs_stack``), the direct model keeps its own name (``efs_stack``); a direct and a gradient stack never have the same
+    key set, so ``align_head_names`` cannot pair them. The groups pair in order, each with the same slots."""
+    a, b = list((twin.heads or {}).items()), list((target.heads or {}).items())
+
+    def slots(spec: dict) -> list:
+        return [(str(sl.get("energy_task")), tuple(sorted(_owned(sl)))) for sl in spec.get("slots", [])]
+
+    if len(a) != len(b) or any(slots(sa) != slots(sb) for (_, sa), (_, sb) in zip(a, b, strict=True)):
+        raise ValueError(f"head groups differ: direct {[n for n, _ in a]} vs gradient run {[n for n, _ in b]}")
+    return {s: t for (s, _), (t, _) in zip(a, b, strict=True) if s != t}
+
+
+def _rename_head(key: str, renames: dict[str, str]) -> str:
+    name, _, rest = key.removeprefix("heads.").partition(".")
+    return f"heads.{renames[name]}.{rest}" if key.startswith("heads.") and name in renames else key
+
+
 @dataclass
 class GraftReport:
     copied: list[str] = field(default_factory=list)
@@ -140,10 +144,15 @@ class GraftReport:
 
 
 def graft_state(
-    direct_state: dict[str, torch.Tensor], network: torch.nn.Module, *, allow_buffer_diff: tuple[str, ...] = ()
+    direct_state: dict[str, torch.Tensor],
+    network: torch.nn.Module,
+    *,
+    allow_buffer_diff: tuple[str, ...] = (),
+    heads: dict[str, str] | None = None,
 ) -> tuple[dict[str, torch.Tensor], GraftReport]:
-    """The gradient ``network``'s state dict with the direct weights grafted in (see the module docs). Raises on a shape that has no
-    graft rule, on a missing parameter and on an energy-table difference not in ``allow_buffer_diff``."""
+    """The gradient ``network``'s state dict with the direct weights grafted in (see the module docs); ``heads`` renames the direct
+    head groups to the network's (:func:`head_renames`). Raises on a shape that has no graft rule, on a missing parameter and on an
+    energy-table difference not in ``allow_buffer_diff``."""
     from chi.finetune.init import align_head_names
 
     rep = GraftReport()
@@ -151,7 +160,10 @@ def graft_state(
     # every name of a parameter, the tied aliases included (the embedding's group envelopes live under two names): a tied alias
     # listed as a buffer would keep its fresh value and, loaded after the copied name, overwrite the trained tensor
     params = {n for n, _ in network.named_parameters(remove_duplicate=False)}
-    src, rep.renamed_heads = align_head_names(direct_state, own.keys())
+    if heads:
+        src, rep.renamed_heads = {_rename_head(k, heads): v for k, v in direct_state.items()}, dict(heads)
+    else:
+        src, rep.renamed_heads = align_head_names(direct_state, own.keys())
     out: dict[str, torch.Tensor] = {}
     for key, dst in own.items():
         if key not in src:
@@ -237,18 +249,15 @@ def energies(model: Any, batch: Any, *, with_hidden: bool = False):
     return (e, out["node_reps"].detach().double()) if with_hidden else e
 
 
-def verify(
-    direct: Any, gradient: Any, device: Any, *, renames: dict[str, str] | None = None, rtol: float = 1e-5
-) -> tuple[bool, list[str]]:
+def verify(direct: Any, gradient: Any, device: Any, *, rtol: float = 1e-5) -> tuple[bool, list[str]]:
     """Energy parity of the direct and the grafted gradient model on one synthetic batch (per energy task: max relative difference;
-    ``bitwise`` when equal), the same dataset BY NAME on both sides (``renames``: the graft's ``{old: new}``)."""
+    ``bitwise`` when equal), the same dataset BY NAME on both sides."""
     import dataclasses
 
     batch = synthetic_batch(gradient.config, device)
     name = batch.meta["dataset_name"][0]
-    old = {v: k for k, v in (renames or {}).items()}.get(name, name)
-    ids = torch.full_like(batch.dataset_id, sorted(direct.config.dataset_list).index(old))
-    batch_d = dataclasses.replace(batch, dataset_id=ids, meta={"dataset_name": [old] * batch.num_samples})
+    ids = torch.full_like(batch.dataset_id, sorted(direct.config.dataset_list).index(name))
+    batch_d = dataclasses.replace(batch, dataset_id=ids)
     (e_d, h_d), (e_g, h_g) = (
         energies(direct.to(device), batch_d, with_hidden=True),
         energies(gradient.to(device), batch, with_hidden=True),
@@ -274,14 +283,14 @@ def verify(
     return ok, lines
 
 
-def record_lines(direct: Any, gradient: Any, renames: dict[str, str] | None = None) -> tuple[bool, list[str]]:
+def record_lines(direct: Any, gradient: Any) -> tuple[bool, list[str]]:
     """The serving record (presets, variants, isolated-atom references, format version), like with like: every key the GRADIENT checkpoint
-    carries is compared with the DIRECT model's own record after the dataset renames (the record the graft carried); the presets the graft
+    carries is compared with the DIRECT model's own record (the record the graft carried); the presets the graft
     dropped are listed. The energy parity above never reads the record (it runs the networks by dataset id), so this is the check that the
     two sides name the same presets, slots and datasets."""
     from chi.export.serving_metadata import source_record
 
-    want = _rename(source_record(direct.config), renames or {})
+    want = source_record(direct.config)
     got = source_record(gradient.config)
     ok, lines = True, []
     for key in ("format_version", "presets", "variants", "iso_atom_refs"):
@@ -305,7 +314,6 @@ def graft(
     out_path: str,
     *,
     run_cfg: Any = None,
-    renames: dict[str, str] | None = None,
     allow_buffer_diff: tuple[str, ...] = (),
     device: Any = "cpu",
     check: bool = False,
@@ -313,8 +321,7 @@ def graft(
 ) -> tuple[GraftReport, list[str]]:
     """Write the gradient native checkpoint of ``direct_path`` to ``out_path``. Returns the report and, with ``check``, the energy
     parity lines (raises when parity fails). The direct model's serving record (presets, head-only variants, isolated-atom references) is
-    carried by name onto the gradient checkpoint (:mod:`chi.export.serving_metadata`; the namespace is the direct model's up to the
-    ``renames``); a LoRA variant's adapters are not part of the graft, so such a variant and its presets are dropped, each with one log
+    carried by name onto the gradient checkpoint (:mod:`chi.export.serving_metadata`; the namespace is the direct model's); a LoRA variant's adapters are not part of the graft, so such a variant and its presets are dropped, each with one log
     line. The seed then passes the record on to every run that starts from it."""
     from nvalchemi_models.models.chi import ChiConfig, ChiModel
 
@@ -326,8 +333,8 @@ def graft(
     )
 
     direct = ChiModel.from_checkpoint(direct_path, device="cpu")
-    twin, _groups = gradient_construction(direct.config, renames)
-    target = twin
+    twin, _groups = gradient_construction(direct.config)
+    target, heads = twin, {}
     if run_cfg is not None:
         from chi.config.runconfig import make_model_config
         from chi.trainers.toolkit.model_build import split_model_config
@@ -337,7 +344,8 @@ def graft(
         construction.update({k: getattr(twin, k) for k in _RELEASE_FIELDS if k not in _NAME_FIELDS})
         target = ChiConfig(**construction)
         check_constructions(twin, target)
-    source = _rename(source_record(direct.config), renames or {})
+        heads = head_renames(twin, target)
+    source = source_record(direct.config)
     carried = carry_serving_metadata(
         source,
         target,
@@ -352,12 +360,14 @@ def graft(
     if serving.preset is not None and serving.preset not in (target.presets or {}):
         serving = serving.model_copy(update={"preset": None})
     gradient = ChiModel(target, serving=serving, device="cpu")
-    state, rep = graft_state(direct.potential.state_dict(), gradient.potential, allow_buffer_diff=allow_buffer_diff)
+    state, rep = graft_state(
+        direct.potential.state_dict(), gradient.potential, allow_buffer_diff=allow_buffer_diff, heads=heads
+    )
     gradient.potential.load_state_dict(state, strict=True)
     lines: list[str] = []
     if check:
-        ok, lines = verify(direct, gradient, device, renames=renames)
-        rec_ok, rec_lines = record_lines(direct, gradient, renames)
+        ok, lines = verify(direct, gradient, device)
+        rec_ok, rec_lines = record_lines(direct, gradient)
         ok, lines = ok and rec_ok, lines + rec_lines
         if not ok:
             raise ValueError("graft: energy parity failed: " + "; ".join(lines))
@@ -370,7 +380,6 @@ def main() -> int:
     ap.add_argument("--direct", required=True, help="the direct model's native checkpoint")
     ap.add_argument("--out", required=True, help="the gradient native checkpoint to write")
     ap.add_argument("--config", help="the gradient run's root config (its construction must match the twin's)")
-    ap.add_argument("--dataset-rename", action="append", default=[], metavar="OLD=NEW")
     ap.add_argument("--allow-buffer-diff", action="append", default=[], metavar="SUBSTRING")
     ap.add_argument("--verify", action="store_true", help="energy parity of direct vs gradient on one synthetic batch")
     ap.add_argument(
@@ -381,7 +390,6 @@ def main() -> int:
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("overrides", nargs="*", help="hydra overrides of --config")
     a = ap.parse_args()
-    renames = dict(r.split("=", 1) for r in a.dataset_rename)
     run_cfg = None
     if a.config:
         import os
@@ -398,7 +406,6 @@ def main() -> int:
         a.direct,
         a.out,
         run_cfg=run_cfg,
-        renames=renames,
         allow_buffer_diff=tuple(a.allow_buffer_diff),
         device=a.device,
         check=a.verify,

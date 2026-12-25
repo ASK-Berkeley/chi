@@ -21,6 +21,7 @@ zero gradient leaves the rows bitwise unchanged, and the heads are never weight-
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -135,10 +136,11 @@ def transfer_base_state(
     return rep
 
 
-def mask_old_slots(model: nn.Module, n_old_slots: int) -> list[str]:
+def mask_old_slots(model: nn.Module, n_old_slots: int, *, keep: Iterable[int] = ()) -> list[str]:
     """Zero the gradient rows ``[:n_old_slots]`` of every stacked-head parameter (a tensor hook on ``gate_W`` / ``up_W`` /
-    ``down_W`` / ``down_b`` of every head group's ``head`` stack). Returns the parameter names hooked. The rows then never move:
-    Adam with an exactly zero gradient has a zero update, and the heads carry no weight decay. Idempotent per parameter."""
+    ``down_W`` / ``down_b`` of every head group's ``head`` stack), except the rows ``keep`` (a full fine-tune's own slot). Returns the
+    parameter names hooked. The rows then never move: Adam with an exactly zero gradient has a zero update, and the heads carry no
+    weight decay. Idempotent per parameter."""
     names: list[str] = []
     for name, p in model.named_parameters():
         if name.rsplit(".", 1)[-1] in _SLOT_STACK and ".head." in f".{name}" and p.ndim >= 2:
@@ -146,6 +148,8 @@ def mask_old_slots(model: nn.Module, n_old_slots: int) -> list[str]:
                 continue
             mask = torch.ones(p.shape[0], *([1] * (p.ndim - 1)), dtype=p.dtype, device=p.device)
             mask[:n_old_slots] = 0
+            for k in keep:
+                mask[k] = 1
             p._old_slot_mask = mask  # noqa: SLF001
 
             def hook(g: torch.Tensor, _p: nn.Parameter = p) -> torch.Tensor:

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A LoRA fine-tune on the gradient fine-tuning root (default class): training.finetune on, no routes block. The force vjp
+# stays compiled and its CUDA graph resolves to false (a fine-tune's default). A test fixture, not a release root.
+defaults:
+  - commonchem_gradft
+  - override /cluster: local
+  - _self_
+
+hydra:
+  searchpath:
+    - file://configs/chi
+
+job:
+  run_name: gradft_finetune
+
+training:
+  finetune:
+    enabled: true
+    lora: {enabled: true}
+  logging: {wandb: {enabled: false}}

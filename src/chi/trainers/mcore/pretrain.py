@@ -33,13 +33,16 @@ from megatron.training import get_args, get_timers, pretrain, print_rank_0
 from megatron.training.arguments import core_transformer_config_from_args
 from omegaconf import DictConfig
 
+from chi import startup
 from chi.config.runconfig import (
     build_resolved_config,
+    check_sampler_index_cache,
     check_site_paths,
     get_active_run_config,
     make_model_config,
     resolve_precision_env,
     resolve_routes,
+    run_routes,
     set_active_run_config,
     validate_trainer_knobs,
 )
@@ -109,14 +112,16 @@ def model_provider(
         return _multi_student_provider(run_cfg, dcfg, config, pg_collection)
     _setup_distillation(run_cfg, post_process=post_process)
     device = torch.device("cuda", torch.cuda.current_device())
-    model, report = build_mcore_model(
-        run_cfg,
-        config,
-        device=device,
-        distill=_distill_projection_spec(),
-        rank=int(os.environ.get("RANK", "0")),
-        pg_collection=pg_collection,
-    )
+    with startup.stage("model build") as out:
+        model, report = build_mcore_model(
+            run_cfg,
+            config,
+            device=device,
+            distill=_distill_projection_spec(),
+            rank=int(os.environ.get("RANK", "0")),
+            pg_collection=pg_collection,
+        )
+        out["detail"] = f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M parameters"
     print_rank_0(
         f"Chi network under Megatron-Core: {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M parameters"
     )
@@ -195,7 +200,7 @@ def _setup_distillation(run_cfg: DictConfig, *, post_process: bool) -> None:
     provider = ChiTeacherProvider.from_checkpoint(
         cfg.teacher_path,
         device=torch.device("cuda", torch.cuda.current_device()),
-        precision_class=cfg.teacher_precision,  # the teacher's precision class, as the toolkit trainer loads it
+        high_precision=cfg.teacher_high_precision,  # the teacher's precision class, as the toolkit trainer loads it
         prefetch=cfg.teacher_prefetch,
     )
     provider.check_compatible(make_model_config(run_cfg, trainer="mcore"), dict(cfg.teacher_dataset_map))
@@ -472,7 +477,25 @@ def _mem_trace_step_boundary() -> None:
         torch.cuda.reset_peak_memory_stats()
 
 
+_FIRST_ITERATION: list[int] = []  # the iteration of the first training forward_step (empty until it runs)
+
+
+def _startup_first_step(model: Any) -> None:
+    """The start-up's last two lines (chi.startup): the first training step starts at its first forward_step, and is done
+    when a forward_step of the next iteration runs. Validation forwards do not count."""
+    if not getattr(_unwrap_model(model), "training", False):
+        return
+    iteration = int(getattr(get_args(), "curr_iteration", 0) or 0)
+    if not _FIRST_ITERATION:
+        _FIRST_ITERATION.append(iteration)
+        startup.first_step_started()
+    elif len(_FIRST_ITERATION) == 1 and iteration != _FIRST_ITERATION[0]:
+        _FIRST_ITERATION.append(iteration)
+        startup.first_step_done()
+
+
 def forward_step(data_iterator: Any, model: Any) -> tuple[Any, Any]:
+    _startup_first_step(model)
     _mem_trace_step_boundary()
     _maybe_sync_debug()
     timers = get_timers()
@@ -597,6 +620,7 @@ def forward_step(data_iterator: Any, model: Any) -> tuple[Any, Any]:
 
 
 def main() -> None:
+    startup.mark_launch()
     check_torch_version(torch.__version__)
     # Hydra composes the config only (no @hydra.main); we own the entrypoint.
     parser = argparse.ArgumentParser(description="Chi Megatron-Core training worker (Hydra-composed config).")
@@ -618,6 +642,7 @@ def main() -> None:
     set_active_run_config(run_cfg)
     # Knobs only the toolkit trainer reads, set to an active value, raise here instead of being ignored.
     check_site_paths(run_cfg)  # the dataset root and the run dir are set (cluster.data_path_full / cluster.run_dir)
+    check_sampler_index_cache(run_cfg)  # warns when the sampler index is not cached on the shared filesystem
     validate_trainer_knobs(run_cfg, "mcore")
     validate_distill_config(run_cfg)  # fail before any CUDA / Megatron init
 
@@ -630,7 +655,7 @@ def main() -> None:
     if os.environ.get("RANK", "0") == "0":
         print(
             f"precision: policy={run_cfg.training.precision.policy} "
-            f"bf16_backbone={resolve_routes(run_cfg.model)['bf16_backbone']} tf32={tf32_on} "
+            f"bf16_backbone={run_routes(run_cfg)['bf16_backbone']} tf32={tf32_on} "
             f"cublas_emulate_fp32={emulate_on} (matmul={torch.get_float32_matmul_precision()}, "
             f"NVIDIA_TF32_OVERRIDE={os.environ.get('NVIDIA_TF32_OVERRIDE', '<unset>')})",
             flush=True,

@@ -278,12 +278,16 @@ def build_run(
     seed: int = 0,
     prepare: Any = None,
     into: str | None = None,
+    freeze_backbone: bool = True,
+    base_release: str | None = None,
+    base_preset: str | None = None,
 ) -> LoraRun:
     """The run's train network (built, base loaded, LoRA + freeze), AdamW over the trainable parameters, a constant schedule.
     ``prepare(network)`` applies the training routes (after the PEFT structure, as the trainer does)."""
     torch.manual_seed(seed)
     tm = ChiTrainModel(build_training_potential(ext_cfg, runtime, device=torch.device(device))).to(device)
-    settings = FinetuneSettings(base_checkpoint=base_path, lora=lora, seed=seed, into=into)
+    settings = FinetuneSettings(base_checkpoint=base_path, lora=lora, seed=seed, into=into, freeze_backbone=freeze_backbone,
+                                base_release=base_release, base_preset=base_preset)  # fmt: skip
     apply_finetune(tm, tm.config, settings)
     if prepare is not None:
         prepare(tm.potential)
@@ -359,11 +363,11 @@ def served(
     systems: list[SystemInput],
     device: Any,
     *,
-    optimized: bool,
+    backend: str,
     outputs=("energy", "forces", "stress"),
     dataset: str | None = None,
 ) -> dict:
-    """E [B] / F [N, 3] / stress [B, 3, 3] (fp64) of ``model`` served for ``preset`` on ``systems`` (``optimized``: the kernel
+    """E [B] / F [N, 3] / stress [B, 3, 3] (fp64) of ``model`` served for ``preset`` on ``systems`` (``backend="cute"``: the kernel
     execution; else the canonical torch path of the model's precision class). ``preset=None``: a file without presets, served for
     ``dataset`` (every system's dataset id)."""
     import dataclasses
@@ -374,7 +378,7 @@ def served(
         systems = [dataclasses.replace(s, dataset=dataset) for s in systems]
     else:
         model.select_preset(preset)
-    pot = ChiPotential(model, optimized=optimized)
+    pot = ChiPotential(model, backend=backend)
     mapping = systems_to_mapping(systems, pot.dataset_names, device)
     want = tuple(o for o in outputs if o in pot.outputs)
     out = pot.predict(mapping, want)

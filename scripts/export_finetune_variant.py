@@ -28,6 +28,13 @@ preset exports the two stages combined)::
     python scripts/export_finetune_variant.py --adapter <run>/iter_0003000 --out release_plus.safetensors \
         --onto-release <release>/model.safetensors --cut-preset omol --variant omol_ft --preset omol-ft
 
+A FULL fine-tune (``training.finetune.freeze_backbone: false``, the root ``scripts/cut_release_slot.py --full`` writes) exports with no
+mode flag as ONE standalone file of the whole trained network serving ONE preset (no other preset of the release: they moved with the
+backbone); ``--preset`` / ``--preset-like`` default to the release preset the base was cut for (a new slot: the slot's name, and
+``--theory`` is required)::
+
+    python scripts/export_finetune_variant.py --adapter <run>/iter_0003000 --out tuned.safetensors --name mytuned
+
 The base is the checkpoint the run fine-tuned (the adapter record's path; ``--base`` overrides it, its sha256 must match). Weights:
 ``--weights ema`` (default) exports the run's EMA shadow and refuses a run that kept none; ``--weights raw`` exports the optimizer's
 last weights (what the training network holds). The export lines name the weights written.
@@ -78,7 +85,11 @@ def main(argv: list[str] | None = None) -> int:
         "--preset", action="append", default=[], help="name, or name:dataset,... (repeat per embedding group)"
     )
     ap.add_argument("--replaces", help="the base preset an adapter-only fine-tune on base datasets re-serves")
-    ap.add_argument("--domain", default="periodic", choices=("periodic", "molecule"))
+    ap.add_argument(
+        "--domain",
+        choices=("periodic", "molecule"),
+        help="the new-slot preset's domain (default periodic; a full fine-tune: the cut preset's)",
+    )
     ap.add_argument("--charge-spin", action="store_true", help="the new-slot preset takes charge / spin")
     ap.add_argument("--base", help="the base checkpoint (default: the adapter record's)")
     ap.add_argument(
@@ -94,8 +105,27 @@ def main(argv: list[str] | None = None) -> int:
             "--name is required: the fine-tune's own model name (model_id <name>-<version>-<size>-<kind>; never the base's)"
         )
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    from chi.export.finetune_variant import export_finetune_variant, export_lora_merged
+    from chi.export.finetune_variant import (
+        export_finetune_variant,
+        export_full_finetune,
+        export_lora_merged,
+        is_full_finetune,
+        read_adapter_checkpoint,
+    )
 
+    if is_full_finetune(read_adapter_checkpoint(args.adapter)["adapter_only"]) and not args.onto_release:
+        if len(args.preset) > 1 or (args.preset and ":" in args.preset[0]):
+            ap.error("a full fine-tune serves one preset: at most one --preset <name>")
+        if args.variant or args.replaces:
+            ap.error("a full fine-tune exports a standalone file: --variant / --replaces do not apply")
+        rep = export_full_finetune(args.adapter, args.out, base_checkpoint=args.base, weights=args.weights,
+                                   preset=args.preset[0] if args.preset else None, preset_like=args.preset_like,
+                                   theory=args.theory, domain=args.domain,
+                                   charge_spin=True if args.charge_spin else None, name=args.name, version=args.version,
+                                   size=args.size)  # fmt: skip
+        print("\n".join(rep.lines))
+        print(f"wrote {rep.path}")
+        return 0
     if args.merged:
         if len(args.preset) > 1:
             ap.error("--merged takes at most one --preset")
@@ -131,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         preset=preset,
         presets=presets,
         replaces=args.replaces,
-        domain=args.domain,
+        domain=args.domain or "periodic",
         charge_spin=args.charge_spin,
         base_checkpoint=args.base,
         weights=args.weights,

@@ -190,7 +190,7 @@ def test_megatron_iter_dir_is_refused_on_restore_and_save(tmp_path):
     model, opt, sched, *_ = _saved_run(tmp_path)
     (tmp_path / "iter_0000003" / "common.pt").write_bytes(b"x")
     _, _, _, chi2, _, ctx2 = _fresh()
-    with pytest.raises(ValueError, match="other trainer"):
+    with pytest.raises(ValueError, match="checkpoint of the Megatron-Core trainer"):
         restore_strategy_state(ctx2.workflow, tmp_path, chi_model=chi2)
     hook = CheckpointHook(tmp_path, step_interval=1)
     with pytest.raises(RuntimeError, match="refusing to save"):

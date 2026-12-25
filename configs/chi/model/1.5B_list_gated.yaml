@@ -72,29 +72,26 @@ linear_gemm_impl: torch
 # muP-style output multiplier of the head down projection (null = off; ChiConfig.head_down_mult)
 head_down_mult: null
 head_down_mult_ref_fan_in: 4096
-# ---- training routes: which of the model package's training routes a run turns on (off or false: not passed).
-# fused_list_attention: off | auto | kernel (gradient heads on CUDA always run the kernel and refuse off);
-# fused_image_lists: off | auto | kernel (the step's periodic image lists on the CuTe builder; off = the torch reference loop);
-# fused_head_gemm: off | auto | kernel (the stacked heads' six_term GEMMs on the CuTe kernel; off = the torch reference product);
-# double_backward: off | auto | kernel | reference (gradient heads only; off = the torch reference);
-# fused_norms / fused_swiglu / fast_weight_gradient: off | auto | kernel;
-# bf16_backbone: the bf16 backbone with the fp32 residual stream (the default class; refused with linear_gemm_impl bf16w);
-# compiled_force_vjp: gradient heads only, the compiled chain-rule split;
-# force_vjp_cuda_graph: cudagraph trees on the compiled vjp head region (launch-bound small batches gain the most). On by
-#   default with guards (falls back un-graphed, one warning, when the pool would not fit or shapes exceed the first 4 recorded);
-# direct_step_cuda_graph: cudagraph trees on the compiled train forward of the DIRECT heads (toolkit trainer), same guards.
+# ---- training routes. backend: cute (default) = every route at the value the shipped roots train with for the run's head
+# kind and precision class (chi.config.runconfig.route_defaults); torch = every CuTe kernel route off and eager (the torch reference;
+# gradient heads on CUDA refuse it: the reference pair tensors do not fit). The per-route keys are expert overrides on top:
+# fused_list_attention / fused_image_lists / fused_head_gemm / fused_norms / fused_swiglu / fast_weight_gradient: off | auto | kernel;
+# double_backward: off | auto | kernel | reference (gradient heads only); bf16_backbone, compiled_force_vjp (gradient heads),
+# force_vjp_cuda_graph, direct_step_cuda_graph: true | false. Quote "off": a bare off reads as false.
 routes:
-  fused_list_attention: auto
-  fused_image_lists: auto
-  fused_head_gemm: auto
-  double_backward: auto
-  fused_norms: "off"
-  fused_swiglu: "off"
-  fast_weight_gradient: "off"
-  bf16_backbone: false
-  compiled_force_vjp: false
-  force_vjp_cuda_graph: true
-  direct_step_cuda_graph: true
+  backend: cute
+  # null = the backend's default for the run's head kind and precision class (bf16_backbone: also the model layout)
+  fused_list_attention: null
+  fused_image_lists: null
+  fused_head_gemm: null
+  double_backward: null
+  fused_norms: null
+  fused_swiglu: null
+  fast_weight_gradient: null
+  bf16_backbone: null
+  compiled_force_vjp: null
+  force_vjp_cuda_graph: null
+  direct_step_cuda_graph: null
 
 # ---- kernels
 # kernel_precision: bf16 (list attention fwd / bwd; the default class) | six_term (the pair kernels + their

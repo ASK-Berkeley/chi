@@ -3,7 +3,7 @@
 #
 # The 500M model only (D1280 L12 H16), one teacher forward per step; sized for 16 ranks of 116 packs each.
 # Everything else is commonchem_distill_base.
-# The student name stays `large`, so exports and the phase-2 conversion work unchanged with one student.
+# The student name stays `large`, so exports and the direct-to-gradient conversion work unchanged with one student.
 defaults:
   - commonchem_distill_base
   - _self_
@@ -19,6 +19,8 @@ model:   # the run-level model block (the multi-process trainer's argv / FLOP co
   head_group_sizes: [8, 8]
 
 training:
+  toolkit:
+    sharding: zero1  # one student: the optimizer state sharded across ranks (the multi-student base runs ddp)
   optimizer:
     lr: 7.0e-4
   hooks:

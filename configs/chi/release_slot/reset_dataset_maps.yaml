@@ -1,0 +1,11 @@
+# @package _global_
+# SPDX-License-Identifier: Apache-2.0
+#
+# Applied by the roots scripts/cut_release_slot.py writes, after the training root and before the generated values: the
+# training root's dataset-keyed maps are set to null here, so the release file's own maps (written into the generated root)
+# replace them instead of merging into them. A release whose dataset list differs from the shipped configs (an older file,
+# a user's own export, --free-datasets) then builds without inheriting entries for datasets it does not have.
+model:
+  head_group_datasets: null
+data:
+  dataset_embedding_groups: null

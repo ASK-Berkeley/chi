@@ -73,14 +73,14 @@ def write_store(path, natoms, *, seed):
         "core": {ATOM_F32: "atom", ATOM_U8: "atom", SYSTEM_F32: "system", ENERGY: "system"},
         "custom": {},
     }
-    root.attrs["ngnp_columns"] = {
+    root.attrs["columns"] = {
         ATOM_F32: {f: [a, b] for f, a, b in ATOM_F32_COLUMNS},
         ATOM_U8: {f: [a, b] for f, a, b in ATOM_U8_COLUMNS},
         SYSTEM_F32: {f: [a, b] for f, a, b in SYSTEM_F32_COLUMNS},
     }
-    root.attrs["ngnp_store_version"] = STORE_FORMAT_VERSION
-    root.attrs["ngnp_all_active"] = True
-    root.attrs["ngnp_knobs"] = {
+    root.attrs["store_version"] = STORE_FORMAT_VERSION
+    root.attrs["all_active"] = True
+    root.attrs["knobs"] = {
         "chunk_bytes": 65536,
         "shard_atoms": 8,
         "shard_samples": 4,

@@ -416,7 +416,10 @@ class TEFormulaAdamW(torch.optim.AdamW):
                 # automatic-dynamic path walks static -> dynamic offsets -> 0/1-specialised offsets (`2 <= offset`
                 # guards), ~4 compiles per chunk per rank. Every chunk's shapes / offsets are fixed across steps, so
                 # one static compile per chunk is all it takes.
-                fn = torch.compile(own, dynamic=False)
+                # triton.autotune_pointwise off: autotuning picks each pointwise kernel's config by timing it in each
+                # process, so the data-parallel ranks could run different kernels on the same input and their replicas
+                # drift apart in the last bits; one fixed config keeps them bitwise equal, at no measured step cost.
+                fn = torch.compile(own, dynamic=False, options={"triton.autotune_pointwise": False})
             else:
                 fn = _gated_update
             fns[key] = fn

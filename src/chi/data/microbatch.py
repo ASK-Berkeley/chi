@@ -44,6 +44,7 @@ from .batch_sampler import (
     collate_toolkit_atom_budget_samples,
     make_toolkit_atom_budget_dataloader,
 )
+from .index_cache import cache_key_fields
 from .multi_dataset import MultiToolkitDataset, compute_sampling_ratios
 from .reader_factory import direct_read_options, make_reader, train_subsample_from_config
 from .shared_index_store import staging_root_of
@@ -355,6 +356,7 @@ class MicrobatchStream:
             start_global_batch=start_global_batch,
             index_cache_dir=cache_dir,
             cache_key=cache_key,
+            cache_key_fields=cache_key_fields(self.run_cfg, "train") if cache_key else None,
             staging_root=staging_root_of(self.run_cfg),
             require_staged_index=bool(packing_cfg.get("require_staged_index", False)),
         )

@@ -10,8 +10,8 @@ defaults:
 - data/mixture: gradft
 - data/stats: commonchemfull_f50_nod3
 - data/element_refs: commonchemfull_nod3
-- data/embedding_groups: commonchemfull_phase1
-- supervision: commonchemfull_efs_phase1_v7
+- data/embedding_groups: commonchemfull
+- supervision: commonchemfull_efs_direct_pretrain
 - _self_
 job:
   run_name: commonchem_distill_multi
@@ -36,7 +36,7 @@ model:
     - 0
     - 1
   head_group_datasets:
-    omol_relax_v7:
+    omol_relax:
     - 0
     - 1
     omol_val:
@@ -70,8 +70,6 @@ model:
   use_transformer_engine: true
   lattice_overflow_check: deferred
   head_down_mult: 0.1
-  routes:
-    bf16_backbone: true
   hidden_size: 1024
   intermediate_size: 4096
   num_hidden_layers: 8
@@ -82,7 +80,7 @@ model:
 data:
   canonical_cell: true
   dataset_embedding_groups:
-    omol_relax_v7: omega_b97m_v_omol
+    omol_relax: omega_b97m_v_omol
     salex25_pbe: pbe_salex
     salex25_extra_pbe: pbe_salex
   filters:
@@ -119,7 +117,9 @@ training:
     keep_every_n_iters: 100000
     dcp_replicated: true
   toolkit:
-    sharding: zero1
+    # ddp: the toolkit trainer trains several students as one composite module, which ZeRO-1 cannot shard (the single-student
+    # large root sets zero1). The Megatron-Core trainer does not read it (training.distributed.use_distributed_optimizer).
+    sharding: ddp
   optimizer:
     name: adam
     lr: 0.0005
@@ -144,7 +144,7 @@ training:
       decay_style: cosine
       min_lr_ratio: 0.001
     cuda_graphs:
-      impl: local
+      impl: none
       scope: null
       warmup_steps: 3
     metrics:
@@ -203,8 +203,6 @@ training:
           head_group_sizes:
           - 8
           - 8
-      teacher_dataset_map:
-        omol_relax_v7: omol_relax_v6
       wandb_student_runs: true
       wandb_run_prefix: commonchem_distill
   logging:

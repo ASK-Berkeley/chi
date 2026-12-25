@@ -1,0 +1,170 @@
+/* Palette, fonts and shapes of https://ask-berkeley.github.io/chi (its site.css), mapped onto the theme's variables. */
+html[data-theme="light"] {
+  --chi: #f58231;
+  --chi-deep: #b4520a;
+  --pst-color-primary: #b4520a;
+  --pst-color-secondary: #f58231;
+  --pst-color-link: #b4520a;
+  --pst-color-link-hover: #f58231;
+  --pst-color-background: #ffffff;
+  --pst-color-on-background: #ffffff;
+  --pst-color-surface: #faf9f6;
+  --pst-color-on-surface: #14130f;
+  --pst-color-text-base: #14130f;
+  --pst-color-text-muted: #5f5e5a;
+  --pst-color-border: #e4e3df;
+  --pst-color-shadow: rgba(0, 0, 0, 0.04);
+  --pst-color-inline-code: #b4520a;
+  --pst-color-target: #fff7ec;
+  --chi-beige: #f3ede1;
+}
+html[data-theme="dark"] {
+  --chi: #f58231;
+  --chi-deep: #ff9a52;
+  --pst-color-primary: #ff9a52;
+  --pst-color-secondary: #f58231;
+  --pst-color-link: #ff9a52;
+  --pst-color-link-hover: #f58231;
+  --pst-color-background: #0e1117;
+  --pst-color-on-background: #0e1117;
+  --pst-color-surface: #151a23;
+  --pst-color-on-surface: #e8ebf0;
+  --pst-color-text-base: #e8ebf0;
+  --pst-color-text-muted: #a3acba;
+  --pst-color-border: #2a3240;
+  --pst-color-shadow: rgba(0, 0, 0, 0.35);
+  --pst-color-inline-code: #ff9a52;
+  --pst-color-target: #2a2118;
+  --chi-beige: #1f1b14;
+}
+html {
+  --pst-font-family-base: "Noto Sans", sans-serif;
+  --pst-font-family-heading: "Google Sans", "Noto Sans", sans-serif;
+  --pst-font-size-base: 1.02rem;
+  --pst-font-weight-heading: 700;
+}
+body { background: var(--pst-color-background); color: var(--pst-color-text-base); }
+h1, h2, h3, h4, h5, h6 { font-family: var(--pst-font-family-heading); font-weight: 700; color: var(--pst-color-text-base); }
+h1 { font-size: 2.3rem; }
+h2 { font-size: 1.6rem; border-bottom: 1px solid var(--pst-color-border); padding-bottom: .25rem; }
+h3 { font-size: 1.25rem; font-weight: 600; }
+.bd-container .bd-article-container { max-width: 1180px; }
+.bd-main .bd-content .bd-article-container { padding-top: 1.5rem; }
+
+/* top bar: the project page's translucent bar with a hairline */
+.bd-header { background: var(--pst-color-background) !important; border-bottom: 1px solid var(--pst-color-border); box-shadow: none; backdrop-filter: blur(6px); }
+.bd-header .navbar-brand { font-family: "Castoro", Georgia, serif; font-style: italic; font-size: 1.6rem; color: var(--chi) !important; }
+.bd-header .navbar-brand p, .bd-header .navbar-brand .title { color: var(--chi) !important; font-family: "Castoro", Georgia, serif; font-style: italic; margin: 0; }
+
+/* sidebar: current page marked by the accent bar, as the project page's outline */
+.bd-sidebar-primary { border-right: 1px solid var(--pst-color-border); background: var(--pst-color-background); }
+.bd-sidebar-primary .nav-link, .bd-sidebar-primary a.reference { color: var(--pst-color-text-base); opacity: .85; }
+.bd-sidebar-primary li.current > a.reference, .bd-sidebar-primary a.current { color: var(--pst-color-text-base) !important; font-weight: 600; border-left: 3px solid var(--chi); box-shadow: none; background: none; opacity: 1; }
+.bd-sidebar-primary a.reference:hover { color: var(--chi-deep) !important; text-decoration: none; }
+.bd-sidebar-secondary .page-toc .nav-link.active { color: var(--chi-deep) !important; border-left: 3px solid var(--chi); }
+
+/* cards: 12 px radius, hairline border, as .card / .tcard */
+.sd-card { background: var(--pst-color-surface); border: 1px solid var(--pst-color-border) !important; border-radius: 12px; box-shadow: 0 2px 6px var(--pst-color-shadow) !important; height: 100%; }
+.sd-card:hover { border-color: var(--chi) !important; }
+.sd-card .sd-card-body { color: var(--pst-color-text-base); }
+.sd-card-title { font-family: var(--pst-font-family-heading); font-weight: 700; }
+
+/* pill buttons, as .lbtn */
+.sd-btn, a.sd-btn { border-radius: 999px; background: var(--pst-color-text-base); color: var(--pst-color-background) !important; border: 1px solid var(--pst-color-text-base); }
+.sd-btn:hover { background: var(--chi-deep); border-color: var(--chi-deep); }
+
+/* admonitions: the .note.warn look (left accent bar on the warm panel) */
+.admonition, div.admonition { border: 0; border-left: 3px solid var(--chi); border-radius: 0 8px 8px 0; background: var(--pst-color-target); box-shadow: none; }
+.admonition > .admonition-title { background: transparent; color: var(--pst-color-text-base); font-family: var(--pst-font-family-heading); }
+.admonition > .admonition-title::before { background-color: var(--chi); }
+
+/* tables and code */
+table.table, .table { border-color: var(--pst-color-border); }
+table.table thead th { text-transform: uppercase; letter-spacing: .03em; font-size: .8rem; color: var(--pst-color-text-muted); border-bottom: 1px solid var(--pst-color-border); }
+table.table td, table.table th { border-color: var(--pst-color-border); }
+div.highlight, .highlight pre { border-radius: 8px; border: 1px solid var(--pst-color-border); background: var(--pst-color-surface) !important; }
+code.literal, .literal { border: 0; background: var(--pst-color-surface); border-radius: 4px; padding: 0 .25em; }
+
+/* landing page */
+.bd-article h1 { font-size: 3.2rem; line-height: 1.1; }
+
+/* mermaid: palette from the same variables, both themes */
+.mermaid { background: transparent; }
+.mermaid svg { max-width: 100% !important; height: auto; display: block; margin: 0 auto; }
+.mermaid svg rect, .mermaid svg polygon, .mermaid svg circle, .mermaid svg ellipse, .mermaid svg .label-container { fill: var(--pst-color-surface) !important; stroke: var(--chi) !important; stroke-width: 1.5px !important; }
+.mermaid svg .label rect, .mermaid svg .labelBkg, .mermaid svg .edgeLabel rect { fill: transparent !important; stroke: none !important; background-color: transparent !important; }
+.mermaid svg foreignObject div, .mermaid svg span, .mermaid svg .nodeLabel, .mermaid svg .edgeLabel, .mermaid svg text { color: var(--pst-color-text-base) !important; fill: var(--pst-color-text-base) !important; background-color: transparent !important; }
+.mermaid svg .flowchart-link, .mermaid svg .edgePath path, .mermaid svg path.path { stroke: var(--pst-color-text-muted) !important; }
+.mermaid svg marker path, .mermaid svg .arrowheadPath { fill: var(--pst-color-text-muted) !important; stroke: var(--pst-color-text-muted) !important; }
+
+/* landing title as the project page's mark: italic serif chi in the accent colour */
+.bd-article section#chi-landing > h1 { font-family: "Castoro", Georgia, serif; font-style: italic; font-weight: 400; color: var(--chi); font-size: 4.2rem; line-height: 1; }
+.mermaid, .mermaid svg, html[data-theme="dark"] .mermaid, html[data-theme="dark"] .mermaid svg, html[data-theme="dark"] .mermaid-container { filter: none !important; }
+
+/* one global navigation in the left sidebar: collapsible groups, the current page marked */
+.chi-nav ul { list-style: none; margin: 0; padding: 0; }
+.chi-nav ul ul { margin-left: .9rem; border-left: 1px solid var(--pst-color-border); }
+.chi-nav li > a { display: block; padding: .28rem .5rem .28rem .75rem; color: var(--pst-color-text-base); text-decoration: none; opacity: .85; border-left: 3px solid transparent; margin-left: -1px; font-size: .95rem; }
+.chi-nav li.toctree-l1 > a { font-family: var(--pst-font-family-heading); font-weight: 700; opacity: 1; }
+.chi-nav li > a:hover { color: var(--chi-deep); opacity: 1; }
+.chi-nav li.current.toctree-l1 > a { color: var(--chi-deep); }
+.chi-nav li.current > a.current, .chi-nav a.current { border-left-color: var(--chi); font-weight: 600; opacity: 1; color: var(--pst-color-text-base); }
+.mermaid svg .edgeLabel, .mermaid svg .edgeLabel *, .mermaid svg .labelBkg, .mermaid svg .labelBkg * { background-color: var(--pst-color-background) !important; fill: var(--pst-color-background) !important; color: var(--pst-color-text-base) !important; opacity: 1 !important; }
+.mermaid svg .edgeLabel span, .mermaid svg .edgeLabel p { fill: var(--pst-color-text-base) !important; }
+
+.mermaid svg foreignObject div, .mermaid svg span, .mermaid svg .nodeLabel, .mermaid svg .edgeLabel p, .mermaid svg text { font-size: 1rem !important; font-family: var(--pst-font-family-base) !important; }
+
+/* Diagrams render at their natural size, so their text is the body text size (the extension's default is a 500px-high, full-width box). */
+.mermaid-container > pre > svg, pre.mermaid > svg { height: auto !important; width: auto !important; max-width: 100% !important; }
+.mermaid-container > pre, pre.mermaid { text-align: center; }
+
+/* sidebar sections are open by default; a page's own sub-pages show only while it is the current branch */
+.chi-nav li.toctree-l2:not(.current) > ul { display: none; }
+
+/* admonition title: text in the page's text colour on a light tint of the accent, in both themes */
+.admonition > .admonition-title { color: var(--pst-color-text-base) !important; }
+.admonition > .admonition-title::before { background-color: var(--chi) !important; opacity: .16 !important; }
+.admonition > .admonition-title::after { color: var(--chi) !important; }
+
+/* tables fit the text column: fixed layout so no column is pushed out of view, cells align to the top, long inline code wraps */
+.bd-article table.table { width: 100% !important; max-width: 100%; table-layout: fixed; }
+.bd-article table.table td, .bd-article table.table th { vertical-align: top; overflow-wrap: anywhere; word-break: break-word; white-space: normal !important; }
+.bd-article table.table td code, .bd-article table.table th code, .bd-article table.table td .pre { white-space: normal !important; overflow-wrap: anywhere; word-break: break-word; }
+
+/* table cells and the right-hand page index wrap inside their box */
+.bd-sidebar-secondary code, .bd-toc code { white-space: normal; overflow-wrap: anywhere; }
+
+/* per-table column widths: ```{table}\n:class: cw-<a>-<b>-<c> */
+.bd-article table.cw-14-86 > thead > tr > th:nth-child(1), .bd-article table.cw-14-86 > tbody > tr:first-child > td:nth-child(1) { width: 14%; }
+.bd-article table.cw-14-86 > thead > tr > th:nth-child(2), .bd-article table.cw-14-86 > tbody > tr:first-child > td:nth-child(2) { width: 86%; }
+.bd-article table.cw-18-14-68 > thead > tr > th:nth-child(1), .bd-article table.cw-18-14-68 > tbody > tr:first-child > td:nth-child(1) { width: 18%; }
+.bd-article table.cw-18-14-68 > thead > tr > th:nth-child(2), .bd-article table.cw-18-14-68 > tbody > tr:first-child > td:nth-child(2) { width: 14%; }
+.bd-article table.cw-18-14-68 > thead > tr > th:nth-child(3), .bd-article table.cw-18-14-68 > tbody > tr:first-child > td:nth-child(3) { width: 68%; }
+.bd-article table.cw-20-22-58 > thead > tr > th:nth-child(1), .bd-article table.cw-20-22-58 > tbody > tr:first-child > td:nth-child(1) { width: 20%; }
+.bd-article table.cw-20-22-58 > thead > tr > th:nth-child(2), .bd-article table.cw-20-22-58 > tbody > tr:first-child > td:nth-child(2) { width: 22%; }
+.bd-article table.cw-20-22-58 > thead > tr > th:nth-child(3), .bd-article table.cw-20-22-58 > tbody > tr:first-child > td:nth-child(3) { width: 58%; }
+.bd-article table.cw-22-38-40 > thead > tr > th:nth-child(1), .bd-article table.cw-22-38-40 > tbody > tr:first-child > td:nth-child(1) { width: 22%; }
+.bd-article table.cw-22-38-40 > thead > tr > th:nth-child(2), .bd-article table.cw-22-38-40 > tbody > tr:first-child > td:nth-child(2) { width: 38%; }
+.bd-article table.cw-22-38-40 > thead > tr > th:nth-child(3), .bd-article table.cw-22-38-40 > tbody > tr:first-child > td:nth-child(3) { width: 40%; }
+.bd-article table.cw-22-78 > thead > tr > th:nth-child(1), .bd-article table.cw-22-78 > tbody > tr:first-child > td:nth-child(1) { width: 22%; }
+.bd-article table.cw-22-78 > thead > tr > th:nth-child(2), .bd-article table.cw-22-78 > tbody > tr:first-child > td:nth-child(2) { width: 78%; }
+.bd-article table.cw-28-24-48 > thead > tr > th:nth-child(1), .bd-article table.cw-28-24-48 > tbody > tr:first-child > td:nth-child(1) { width: 28%; }
+.bd-article table.cw-28-24-48 > thead > tr > th:nth-child(2), .bd-article table.cw-28-24-48 > tbody > tr:first-child > td:nth-child(2) { width: 24%; }
+.bd-article table.cw-28-24-48 > thead > tr > th:nth-child(3), .bd-article table.cw-28-24-48 > tbody > tr:first-child > td:nth-child(3) { width: 48%; }
+.bd-article table.cw-28-36-36 > thead > tr > th:nth-child(1), .bd-article table.cw-28-36-36 > tbody > tr:first-child > td:nth-child(1) { width: 28%; }
+.bd-article table.cw-28-36-36 > thead > tr > th:nth-child(2), .bd-article table.cw-28-36-36 > tbody > tr:first-child > td:nth-child(2) { width: 36%; }
+.bd-article table.cw-28-36-36 > thead > tr > th:nth-child(3), .bd-article table.cw-28-36-36 > tbody > tr:first-child > td:nth-child(3) { width: 36%; }
+.bd-article table.cw-34-66 > thead > tr > th:nth-child(1), .bd-article table.cw-34-66 > tbody > tr:first-child > td:nth-child(1) { width: 34%; }
+.bd-article table.cw-34-66 > thead > tr > th:nth-child(2), .bd-article table.cw-34-66 > tbody > tr:first-child > td:nth-child(2) { width: 66%; }
+.bd-article table.cw-37-29-34 > thead > tr > th:nth-child(1), .bd-article table.cw-37-29-34 > tbody > tr:first-child > td:nth-child(1) { width: 37%; }
+.bd-article table.cw-37-29-34 > thead > tr > th:nth-child(2), .bd-article table.cw-37-29-34 > tbody > tr:first-child > td:nth-child(2) { width: 29%; }
+.bd-article table.cw-37-29-34 > thead > tr > th:nth-child(3), .bd-article table.cw-37-29-34 > tbody > tr:first-child > td:nth-child(3) { width: 34%; }
+.bd-article table.cw-30-35-35 > thead > tr > th:nth-child(1), .bd-article table.cw-30-35-35 > tbody > tr:first-child > td:nth-child(1) { width: 30%; }
+.bd-article table.cw-30-35-35 > thead > tr > th:nth-child(2), .bd-article table.cw-30-35-35 > tbody > tr:first-child > td:nth-child(2) { width: 35%; }
+.bd-article table.cw-30-35-35 > thead > tr > th:nth-child(3), .bd-article table.cw-30-35-35 > tbody > tr:first-child > td:nth-child(3) { width: 35%; }
+.bd-article table.cw-40-14-46 > thead > tr > th:nth-child(1), .bd-article table.cw-40-14-46 > tbody > tr:first-child > td:nth-child(1) { width: 40%; }
+.bd-article table.cw-40-14-46 > thead > tr > th:nth-child(2), .bd-article table.cw-40-14-46 > tbody > tr:first-child > td:nth-child(2) { width: 14%; }
+.bd-article table.cw-40-14-46 > thead > tr > th:nth-child(3), .bd-article table.cw-40-14-46 > tbody > tr:first-child > td:nth-child(3) { width: 46%; }
+.bd-article table.cw-45-55 > thead > tr > th:nth-child(1), .bd-article table.cw-45-55 > tbody > tr:first-child > td:nth-child(1) { width: 45%; }
+.bd-article table.cw-45-55 > thead > tr > th:nth-child(2), .bd-article table.cw-45-55 > tbody > tr:first-child > td:nth-child(2) { width: 55%; }
+.bd-toc .nav-link, .bd-toc .nav-link * { white-space: normal; overflow-wrap: anywhere; word-break: break-all; }

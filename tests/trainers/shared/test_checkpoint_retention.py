@@ -66,6 +66,19 @@ def test_ema_sidecar_and_other_names_are_never_candidates(tmp_path):
     assert (tmp_path / "iter_notanumber").is_dir()
 
 
+def test_the_megatron_ema_sidecar_layout_survives_pruning(tmp_path):
+    """The sidecar as the Megatron-Core trainer writes it: <save>/ema/iter_<N>/rank_00000.pt (``_ema_shared_path``)."""
+    assert EMA_SUBDIR == "ema"
+    _make(tmp_path, [1, 2, 3], marker=3)
+    for it in (1, 2, 3):
+        side = tmp_path / "ema" / f"iter_{it:07d}"
+        side.mkdir(parents=True)
+        (side / "rank_00000.pt").write_bytes(b"x")
+    removed = prune_old_checkpoints(tmp_path, 1, log=lambda *_: None)
+    assert _names(removed) == ["iter_0000001", "iter_0000002"]
+    assert all((tmp_path / "ema" / f"iter_{it:07d}" / "rank_00000.pt").is_file() for it in (1, 2, 3))
+
+
 def test_symlinked_iter_dir_is_skipped(tmp_path):
     _make(tmp_path, [2, 3], marker=3)
     outside = tmp_path.parent / f"{tmp_path.name}_outside"
@@ -106,7 +119,7 @@ def test_megatron_dirs_are_detected_and_refused(tmp_path):
     (tmp_path / "iter_0000001" / "mp_rank_00").mkdir()
     assert is_megatron_iter_dir(tmp_path / "iter_0000002")
     assert _names(megatron_iter_dirs(tmp_path)) == ["iter_0000001", "iter_0000002"]
-    with pytest.raises(ValueError, match="other trainer"):
+    with pytest.raises(ValueError, match="Megatron-Core trainer.*export_mcore_checkpoint"):
         refuse_megatron_dir(tmp_path / "iter_0000002")
     with pytest.raises(RuntimeError, match="refusing to prune"):
         prune_old_checkpoints(tmp_path, 1, refuse_megatron=True, log=lambda *_: None)

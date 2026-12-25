@@ -56,7 +56,7 @@ precision:
   # bf16-rounded at build), the residual stream / post-norms / embedding / heads / normalizers / loss fp32,
   # the list attention and its bf16 double backward (the root keeps model.kernel_precision bf16). Gradient heads
   # take the plain-cast bf16 linear (twice differentiable, bf16-rounded wgrad). The fp32
-  # short high-precision phase on top is commonchem_gradft_high_precision.yaml) is the route model.routes.bf16_backbone.
+  # short high-precision gradient fine-tuning on top is commonchem_gradft_high_precision.yaml) is the route model.routes.bf16_backbone.
   policy: fp32
 
 toolkit:

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# gradient fine-tune mixture: the pre-training mixture with the large-system OMol25 relaxation set (omol_relax_v7) in place of omol_relax_v6, and the OC25 no-solvent split.
+# gradient fine-tune mixture: the pre-training mixture with the OC25 no-solvent split; omol_relax is the large-system store (catalog gradft: omol_relax_v7_{train,val}).
 dataset_order:
 - oc20_id
 - oc20_md
@@ -23,7 +23,7 @@ dataset_order:
 - omol_main_group
 - omol_metal_complexes
 - omol_reactivity
-- omol_relax_v7
+- omol_relax
 - omol_val
 - omol_val_electrolytes_ood
 - omol_val_id
@@ -60,7 +60,7 @@ train:
     - dataset: omol_biomolecules
       split: train
       weight: 50
-    - dataset: omol_relax_v7
+    - dataset: omol_relax
       split: train
       weight: 30
     - dataset: opoly26_train_fragmented
@@ -137,7 +137,7 @@ val:
       split: val
     - dataset: omol_reactivity
       split: val
-    - dataset: omol_relax_v7
+    - dataset: omol_relax
       split: val
     - dataset: salex25_pbe
       split: val

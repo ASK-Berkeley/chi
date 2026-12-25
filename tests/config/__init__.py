@@ -11,15 +11,35 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import yaml
 from hydra import compose, initialize_config_dir
 from omegaconf import DictConfig, OmegaConf
 
 from chi.config.runconfig import build_resolved_config
+from chi.distill.student_root import STUDENT_CONFIG
 
 
 REPO = Path(__file__).resolve().parents[2]
 CONFIG_DIR = REPO / "configs" / "chi"
 FIXTURE_DIR = REPO / "tests" / "fixtures" / "configs"
+
+
+def generated_roots() -> list[str]:
+    """Roots whose ``defaults`` name the generated student config, directly or through another such root (entries are strings or one-key dicts)."""
+    defaults = {
+        p.stem: [
+            e if isinstance(e, str) else next(iter(e)) for e in yaml.safe_load(p.read_text()).get("defaults") or []
+        ]
+        for p in CONFIG_DIR.glob("*.yaml")
+    }
+    found: set[str] = set()
+    while True:
+        new = {
+            r for r, names in defaults.items() if r not in found and (STUDENT_CONFIG in names or found & set(names))
+        }
+        if not new:
+            return sorted(found)
+        found |= new
 
 
 def compose_root(root: str, overrides: list[str] | None = None) -> DictConfig:

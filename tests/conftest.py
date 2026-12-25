@@ -28,12 +28,6 @@ import torch
 
 def pytest_addoption(parser):
     parser.addoption(
-        "--cuda-only",
-        action="store_true",
-        default=False,
-        help="Skip tests that fall back to CPU (useful for catching CUDA-only regressions).",
-    )
-    parser.addoption(
         "--chi-checkpoint",
         default=None,
         help="Path of a native Chi checkpoint, for the tests that load a trained model (they need CUDA too).",
@@ -99,10 +93,6 @@ def device():
 @pytest.fixture
 def cpu_device():
     return "cpu"
-
-
-def cuda_only(reason: str = "requires CUDA"):
-    return pytest.mark.skipif(not torch.cuda.is_available(), reason=reason)
 
 
 def _tiny_model_kwargs(**overrides):

@@ -44,7 +44,7 @@ from chi.finetune.init import init_from_checkpoint
 from chi.trainers.toolkit.main import effective_init_from_checkpoint
 from chi.trainers.toolkit.model import ChiTrainModel
 from chi.trainers.toolkit.model_build import runtime_options, split_model_config
-from chi.trainers.toolkit.routes import training_routes
+from chi.trainers.toolkit.routes import routes_line, training_routes
 
 
 __all__ = [
@@ -220,7 +220,7 @@ def build_mcore_model(
     routes = training_routes(trainer_options, direct_forces=bool(potential.config.direct_forces), device=device)
     left_out = [type(r).__name__ for r in routes if isinstance(r, _UNVALIDATED_ROUTES)]
     routes = [r for r in routes if not isinstance(r, _UNVALIDATED_ROUTES)]
-    report = prepare_for_training(potential, routes)
+    report = [routes_line(trainer_options), *prepare_for_training(potential, routes)]
     if left_out:
         report.append(f"left out under Megatron (not validated with its gradient hooks): {', '.join(left_out)}")
     if policy in BF16_BACKBONE_POLICIES:

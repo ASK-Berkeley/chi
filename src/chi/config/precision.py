@@ -60,11 +60,11 @@ ALL_POLICIES = (
     FP32_WITH_BF16_ATTN_MLP,
     BF16_BACKBONE_FP32_RESIDUAL,
 )
-# The policies the multi-process trainer model runs (``chi.trainers.mcore.model.precision.CHI_PRECISION_POLICIES``). The fp32-stream ones
-# never emit ``--bf16``; the bf16-backbone one does.
+# The policies the Megatron-Core trainer runs (``chi.trainers.mcore.model.build_mcore_model``). None emits ``--bf16`` / ``--fp16``: the
+# network keeps fp32 masters and the bf16 backbone is the Bf16Backbone training route. The scoped autocast policy
+# ``fp32-with-bf16-attn-mlp`` is the toolkit trainer's autocast context and has no Megatron counterpart.
 MCORE_POLICIES = (
     FP32,
-    FP32_WITH_BF16_ATTN_MLP,
     BF16_BACKBONE_FP32_RESIDUAL,
 )
 # The policies the HF model accepts (``validate_policy(cfg, "hf")``).
@@ -271,6 +271,16 @@ def validate_policy(cfg: Any, model: str, *, policy: str | None = None) -> None:
     if policy is None:
         policy = _field(cfg, "precision_policy", FP32) or FP32
     accepted = HF_POLICIES if model == "hf" else MCORE_POLICIES
+    if model == "mcore" and policy not in accepted:
+        raise ValueError(
+            f"training.precision.policy={policy!r} is not run by the Megatron-Core trainer: it runs fp32 "
+            "(training.precision.policy=fp32) or the bf16 backbone (model.routes.bf16_backbone: true)"
+            + (
+                "; fp32-with-bf16-attn-mlp is the toolkit trainer's scoped autocast policy (chi.trainers.toolkit)."
+                if policy == FP32_WITH_BF16_ATTN_MLP
+                else "."
+            )
+        )
     if policy not in accepted:
         raise ValueError(
             f"precision policy {policy!r} is not accepted by the {model} model; expected one of {sorted(accepted)}."

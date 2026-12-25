@@ -70,6 +70,7 @@ from .zarr_layout import (
     STORE_VERSION_ATTR,
     SYSTEM_F32,
     SYSTEM_F32_COLUMNS,
+    resolve_attr,
 )
 
 
@@ -184,21 +185,16 @@ class ZarrReader(AtomicDataZarrReader):
 
         self._root = zarr.open(self._store, mode="r")
         attrs = dict(self._root.attrs)
-        if STORE_VERSION_ATTR not in attrs:
-            # The converter writes this attribute LAST, so its absence means the
-            # conversion never finished. Zarr serves unwritten chunks as the fill
-            # value, so accepting such a store would silently train on zeros.
-            raise ValueError(
-                f"Zarr store {self._store!r} is unsealed: no {STORE_VERSION_ATTR} attribute. "
-                "Its conversion did not complete (interrupted or preempted). Rebuild the store."
-            )
-        version = int(attrs[STORE_VERSION_ATTR])
+        # The writer sets store_version LAST, so a store without it never finished
+        # converting (interrupted or preempted): Zarr serves unwritten chunks as
+        # the fill value, so accepting it would silently train on zeros.
+        version = int(resolve_attr(attrs, STORE_VERSION_ATTR, store=self._store))
         if version != STORE_FORMAT_VERSION:
             raise ValueError(
                 f"Zarr store {self._store!r} has {STORE_VERSION_ATTR}={version}, but this "
                 f"reader expects {STORE_FORMAT_VERSION}. Rebuild the store."
             )
-        if not attrs.get(ALL_ACTIVE_ATTR, False):
+        if not resolve_attr(attrs, ALL_ACTIVE_ATTR, store=self._store):
             raise ValueError(
                 f"Zarr store {self._store!r} carries soft-deleted samples "
                 f"({ALL_ACTIVE_ATTR} is false); Chi stores must be fully dense."
@@ -220,7 +216,7 @@ class ZarrReader(AtomicDataZarrReader):
         self._a_system = core[SYSTEM_F32]
         self._a_energy = core[ENERGY]
 
-        self._check_columns(attrs.get(COLUMNS_ATTR))
+        self._check_columns(resolve_attr(attrs, COLUMNS_ATTR, None, store=self._store))
         self._natoms: np.ndarray = np.diff(self._atoms_ptr_np)
 
         # D3-correction side arrays: opened only for d3_correction="subtract", so the
@@ -228,7 +224,7 @@ class ZarrReader(AtomicDataZarrReader):
         self._a_d3_atom = None
         self._a_d3_system = None
         if self.d3_correction == "subtract":
-            d3 = dict(attrs.get(D3_CORRECTION_ATTR) or {})
+            d3 = dict(resolve_attr(attrs, D3_CORRECTION_ATTR, None, store=self._store) or {})
             if not d3.get("complete", False):
                 raise ValueError(
                     f"Zarr store {self._store!r}: d3_correction='subtract' but the store has no "

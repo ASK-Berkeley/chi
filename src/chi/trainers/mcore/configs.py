@@ -13,7 +13,7 @@ import os
 from omegaconf import DictConfig
 
 from chi.config.precision import BF16_BACKBONE_FP32_RESIDUAL, validate_policy
-from chi.config.runconfig import derive_wandb_settings, resolve_routes, run_output_dir
+from chi.config.runconfig import derive_wandb_settings, run_output_dir, run_routes
 
 
 def _schedule_lr_argv(t: DictConfig) -> list[str]:
@@ -97,7 +97,9 @@ def to_megatron_argv(cfg: DictConfig) -> list[str]:
 
     # Validate the flags this bridge emits (string matches are exact). The policy vocabulary and its refusals (the
     # local non-TE spec under a bf16 backbone) are the one shared rule of chi.config.precision.
-    policy = BF16_BACKBONE_FP32_RESIDUAL if resolve_routes(m)["bf16_backbone"] else t.precision.policy
+    policy = (
+        BF16_BACKBONE_FP32_RESIDUAL if run_routes(cfg)["bf16_backbone"] else t.precision.policy
+    )  # with the layout rule
     validate_policy(m, "mcore", policy=policy)
     if bool(m.get("use_moe", False)):
         raise ValueError("model.use_moe: Mixture-of-Experts is not supported")

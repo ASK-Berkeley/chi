@@ -11,7 +11,7 @@ version = "0.1.0"
 description = "Chi: training and inference of the Chi atomistic model on nvalchemi_models"
 requires-python = ">=3.13, <3.14"
 dependencies = [
-    "torch>=2.15,<2.16",  # below 2.15 the compiled training step runs part of the model eagerly; 2.16 removed torch.jit.script (cuequivariance_ops_torch)
+    "torch>=2.15,<2.16",  # below 2.15 the compiled training step runs part of the model eagerly; the training entry points require torch 2.15
     "numpy",
     "nvalchemi-models",  # minimum version: the first nvalchemi-models release that includes nvalchemi_models.models.chi
     "nvalchemi-toolkit>=0.4.0,<0.5",  # 0.4.0 needs nvalchemi-toolkit-ops>=0.6,<0.7
@@ -23,19 +23,18 @@ dependencies = [
     "numcodecs>=0.16.5",
     "google-crc32c>=1.8.0",
     "numba",
+    # CUDA 13 runtime (Linux): the toolkit's `cu13` extra spelled out WITHOUT the extra itself, so torch / torchvision come only from the
+    # cu132 index configured below (the model package's). The toolkit's own [tool.uv.sources] pointed that extra at the cu130 index and
+    # would conflict with it. macOS stays CPU-only.
+    "nvalchemi-toolkit-ops[torch-cu13]>=0.6.0,<0.7.0; sys_platform != 'darwin'",
+    "nvidia-physicsnemo>=2.2.0; sys_platform != 'darwin'",
+    "nvidia-cutlass-dsl[cu13]>=4.9.0,<5.0; sys_platform != 'darwin'",  # the CUDA 13 DSL libraries (the default is cu12)
+    "torchvision; sys_platform != 'darwin'",
 ]
 
 [project.optional-dependencies]
-# CUDA 13 runtime: the toolkit's `cu13` extra spelled out WITHOUT the extra itself, so torch / torchvision come only from the cu132 index
-# configured below (the model package's). The toolkit's own [tool.uv.sources] pointed that extra at the cu130 index and would conflict with it.
-cu13 = [
-    "nvalchemi-toolkit-ops[torch-cu13]>=0.6.0,<0.7.0; sys_platform != 'darwin'",
-    "nvidia-physicsnemo>=2.2.0; sys_platform != 'darwin'",
-    "cuequivariance-ops-torch-cu13>=0.8.0; sys_platform != 'darwin'",
-    "nvidia-cutlass-dsl[cu13]>=4.9.0,<5.0; sys_platform != 'darwin'",  # the CUDA 13 DSL libraries (the default is cu12)
-    "torch; sys_platform != 'darwin'",
-    "torchvision; sys_platform != 'darwin'",
-]
+# Kept for `uv sync --extra cu13`: the CUDA 13 stack is in the main dependencies, so a plain `uv sync` installs the same environment.
+cu13 = []
 
 # Megatron-Core trainer (chi.trainers.mcore). megatron-core is pinned by commit below: the trainer targets that commit's
 # megatron.training API. Transformer Engine builds from its sdist (about 10 min; set MAX_JOBS on small hosts).
@@ -63,19 +62,15 @@ dev = [
 [tool.uv]
 # PhysicsNeMo CUDA deps: placeholders on PyPI, real wheels on NVIDIA's index.
 index-strategy = "unsafe-best-match"
-# The cu13 build the model package locks (torch 2.15.0+cu132, cuequivariance 0.11.1; its uv.lock), no wider than tested. Constraints,
+# The cu13 build the model package locks (torch 2.15.0+cu132; its uv.lock), no wider than tested. Constraints,
 # not overrides: an override replaces the requirement together with its [tool.uv.sources] index, and the lock then took torch from
 # PyPI. torchvision 0.29.1 is the newest on the cu132 index (0.29.0 pins torch==2.14.0; 0.29.1 needs torch>=2.14.0).
-# cuequivariance is not imported by chi: the model package pulls it in with open ranges (>=0.11.1,<1), and a fresh resolve picks 0.14.1,
-# whose ops package calls torch.jit.script at import (removed in torch 2.16). The pins keep the model package's own locked set;
-# they bind only uv (this repo's lock / uv sync), not a plain pip install.
+# The two cuequivariance pins are for packages the model package pulls in (its locked set); they bind only uv, not a plain pip install.
 constraint-dependencies = [
     "torch==2.15.0",
     "torchvision==0.29.1",
     "cuequivariance==0.11.1",
     "cuequivariance-torch==0.11.1",
-    "cuequivariance-ops-torch-cu13==0.11.1",
-    "cuequivariance-ops-cu13==0.11.1",
 ]
 override-dependencies = [
     # python-hostlist (via physicsnemo) breaks the resolve; the toolkit drops it the same way.
@@ -106,10 +101,10 @@ nvalchemi-models = { git = "https://github.com/EricZQu/nvalchemi-models.git", br
 # 0.18.0rc0: the pinned commit.
 megatron-core = { git = "https://github.com/NVIDIA/Megatron-LM.git", rev = "69f3b340036ee02bb8cc164aa766509d2cba6689" }
 torch = [
-    { index = "pytorch-cu132", extra = "cu13", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", marker = "sys_platform != 'darwin'" },
 ]
 torchvision = [
-    { index = "pytorch-cu132", extra = "cu13", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", marker = "sys_platform != 'darwin'" },
 ]
 
 [[tool.uv.index]]

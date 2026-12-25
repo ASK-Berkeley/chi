@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# Builds the documentation and publishes it to https://ask-berkeley.github.io/chi/docs/.
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths: ["docs/**", ".github/workflows/docs.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: docs
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    if: github.repository == 'ASK-Berkeley/chi'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r docs/requirements.txt
+      - run: sphinx-build -W -b html docs _build/html
+      - uses: actions/checkout@v4
+        with:
+          repository: ASK-Berkeley/ASK-Berkeley.github.io
+          ssh-key: ${{ secrets.SITE_DEPLOY_KEY }}
+          path: site
+      - name: Publish to chi/docs
+        run: |
+          rm -rf site/chi/docs
+          mkdir -p site/chi/docs
+          cp -r _build/html/. site/chi/docs/
+          touch site/.nojekyll
+          cd site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A chi/docs .nojekyll
+          git diff --cached --quiet || git commit -m "chi docs: ${GITHUB_SHA::12}"
+          git push

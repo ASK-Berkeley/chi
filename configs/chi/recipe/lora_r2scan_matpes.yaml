@@ -1,0 +1,111 @@
+# @package _global_
+# SPDX-License-Identifier: Apache-2.0
+#
+# The fine-tune recipe of the released `r2scan-matpes` preset: a new r2SCAN head slot plus a rank-16 LoRA on every decoder linear,
+# trained on MatPES r2SCAN (2025.2, the public train split) on top of the PBE backbone of a released Chi model. The released files
+# already ship this preset; this file shows how it was made, and reproduces it on any release size.
+#
+# It is an overlay on the 1-slot root that scripts/cut_release_slot.py writes for a release file (that root carries the model
+# dimensions, the PBE slot and the dataset namespace of that file); the three steps (docs/training/lora-r2scan.md):
+#
+#   python scripts/cut_release_slot.py <release>/model.safetensors omat-pbe <out>/pbe_slot.safetensors \
+#       --root-name local_r2scan --configs configs/chi --free-datasets matpes_r2scan
+#   torchrun --standalone --nproc-per-node=4 -m chi.trainers.toolkit.main -c configs/chi/local_r2scan.yaml \
+#       +recipe=lora_r2scan_matpes cluster=<name> training.checkpoint.save=<run>
+#   python scripts/export_finetune_variant.py --adapter <run>/iter_0005000 --out <out>/r2scan.safetensors --name <name> \
+#       --variant r2scan --theory "r2SCAN, VASP (MatPES)" --preset r2scan-matpes-repro:matpes_r2scan --size <50m|150m|500m|1.5b>
+#
+# Stores: scripts/convert_matpes_r2scan.py --out-dir <data_path_full>/MatPES (the paths below). Batch: 4 GPUs x 2,500 atoms per
+# step. The element references below are the 1.5b / 50m ones; the 150m / 500m heads used a least-squares fit on their own base
+# (training.finetune.fit_refs).
+# Shipped r2scan-matpes heads: the EMA weights at step 2,500 (50m, 500m), 4,000 (150m) or 5,000 (1.5b) of this schedule.
+# They were trained on 8 ranks x 1,250 atoms (the same 10k atoms and 32 packs per step) and validated on a subset of the valid split.
+# The shipped heads were trained in the high-precision class, so this recipe sets it (the model / training.precision lines below)
+# on top of the generated root's default class; without those lines the default class gives the same test errors.
+
+model:  # the high-precision class (as commonchem_gradft_high_precision.yaml)
+  kernel_precision: six_term
+  linear_gemm_impl: bf16w
+
+data:
+  catalog:
+    matpes_r2scan:
+      splits:
+        train: {src: "${cluster.data_path_full}/MatPES/matpes_train_r2scan_2025_2"}
+        val: {src: "${cluster.data_path_full}/MatPES/matpes_valid_r2scan_2025_2"}
+  train:
+    augment_rotation: true
+    sampling:
+      type: explicit
+      entries: [{dataset: matpes_r2scan, split: train, weight: 1}]
+  val:
+    sampling:
+      type: explicit
+      entries: [{dataset: matpes_r2scan, split: val, weight: 1}]
+  packing: {max_atoms_per_rank: 2500, max_atoms_per_pack: 350, fixed_num_packs: 8}
+
+training:
+  precision: {policy: fp32, tf32: false, cublas_emulate_fp32: true}  # the high-precision class
+  schedule:
+    train_iters: 5000
+    train_samples: null
+    eval_interval: 500
+  optimizer:
+    lr: 1.0e-4
+    min_lr: 1.0e-6
+    lr_decay_style: cosine
+    lr_decay_iters: 5000
+    lr_warmup_iters: 100
+    weight_decay: 0.0
+    clip_grad: 1.0
+  checkpoint:
+    save_interval: 500
+  hooks:
+    ema: {enabled: true, decay: 0.999}
+  finetune:
+    lora:
+      enabled: true
+      rank: 16
+      alpha: 32.0
+      dropout: 0.0
+      targets: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+      per_target: null
+    head_lr_mult: 5.0
+    save_mode: adapter
+    new_slot:
+      into: null
+      name: r2scan
+      datasets: [matpes_r2scan]
+      periodic: true
+      stress: true
+      init_from: pbe                 # the new head starts as a copy of the PBE head
+      embedding_group: r2scan_vasp
+      embedding_init_from: pbe_omat  # the new dataset-embedding row starts as the OMat24 PBE row
+      stats: {matpes_r2scan: {mean: 0.14355584265696325, std: 0.785414160068931}}
+      energy: {transform: arcsinh_atom, coefficient: 4.0}
+      forces: {coefficient: 4.0}
+      stress_cfg: {coefficient: 1.0}
+      element_refs:
+        # per-element reference energies in eV (atomic number: value; elements not listed are 0): the head predicts the
+        # energy on top of their sum
+        matpes_r2scan: {1: -2.7995689706781617, 2: 0.4416662898177215, 3: -2.3745350681501476, 4: -3.402200182298255, 5:
+          -6.529440820619353, 6: -7.745303224772776, 7: -9.047781904141722, 8: -8.550446052395316, 9: -6.373649407297281, 11:
+          -3.4238759805808705, 12: -3.8294683084344108, 13: -6.420856368766962, 14: -8.342386096799302, 15:
+          -8.612875896103718, 16: -9.388923347598915, 17: -7.486195741964863, 19: -5.556340930630481, 20: -6.938989273795748,
+          21: -11.49018891569913, 22: -12.729210903053975, 23: -13.325047502905717, 24: -13.326591537670833, 25:
+          -13.855619166534506, 26: -13.086283688590282, 27: -12.104867582163346, 28: -11.661879333709024, 29:
+          -9.986000856155933, 30: -8.688330502536465, 31: -11.241438617853822, 32: -13.484863291411378, 33:
+          -14.508273490343136, 34: -15.414667247782678, 35: -14.220191133648756, 37: -13.854130126568382, 38:
+          -15.392414431622512, 39: -20.092390466119344, 40: -22.452907494938962, 41: -23.644020074196078, 42:
+          -24.25462071308648, 43: -24.683984953145416, 44: -24.29767484162734, 45: -23.97356814457438, 46:
+          -23.116613538904588, 47: -20.837739955658616, 48: -19.49833167953676, 49: -22.181117595176087, 50:
+          -24.51468908954361, 51: -25.333118359745622, 52: -26.00238347887703, 53: -25.139682428908557, 54:
+          -17.20213730837182, 55: -25.27318815182248, 56: -28.180165145234547, 57: -29.867952141849404, 58:
+          -31.249913416849665, 59: -31.442657537407698, 60: -32.848392929542506, 61: -35.192910165210996, 62:
+          -35.94697633848735, 63: -39.195768833935766, 64: -40.55356138497914, 65: -38.519155984681824, 66:
+          -36.954291065575994, 67: -37.034589333576506, 68: -36.428465784283006, 69: -34.73092404200315, 70:
+          -36.59927047248667, 71: -38.13301728796933, 72: -44.74894732025412, 73: -47.1598231187947, 74: -48.6874497821976,
+          75: -50.00609378729215, 76: -51.01145724028636, 77: -51.767226575448, 78: -51.747051677945, 79: -50.43936656137693,
+          80: -48.859465415202116, 81: -52.64894586289769, 82: -55.66249631062547, 83: -58.151666946041495, 89:
+          -69.364751403783, 90: -74.11768239996921, 91: -78.12553596151079, 92: -81.79227200648394, 93: -84.63661181943138,
+          94: -87.16746923345322}

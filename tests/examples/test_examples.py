@@ -68,6 +68,31 @@ def test_dd_owned_blocks_partition_in_tiles(n, world):
     assert all(lo % dd.TILE == 0 for lo, _ in blocks)
 
 
+def _potential_with(presets):
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(presets=presets)
+    return SimpleNamespace(model=SimpleNamespace(potential=SimpleNamespace(config=cfg)))
+
+
+def test_dd_serves_variant_presets_and_refuses_routed_and_unknown_ones():
+    dd = load("dd")
+    pot = _potential_with(
+        {
+            "omat-pbe": {"variant": None},
+            "omol": {"variant": "omol_default_lora"},  # a LoRA variant: served through the ChiModel handle
+            "r2scan-matpes": {"variant": "r2scan"},
+            "omat-pbe-u": {"variant": "pbe-u", "route": {"U": "x"}},  # a per-element route: refused
+        }
+    )
+    for name in ("omat-pbe", "omol", "r2scan-matpes"):
+        dd.check_preset(pot, name)
+    with pytest.raises(SystemExit, match=r"\+U preset"):
+        dd.check_preset(pot, "omat-pbe-u")
+    with pytest.raises(SystemExit, match="unknown preset"):
+        dd.check_preset(pot, "nope")
+
+
 @pytest.mark.parametrize("name", ["nacl", "si"])
 def test_dd_systems_are_morton_sorted_supercells(name):
     dd = load("dd")

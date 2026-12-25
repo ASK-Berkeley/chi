@@ -18,7 +18,7 @@ itself, see [docs/development.md](docs/development.md).
 
 | Check | How |
 |---|---|
-| Environment | `uv sync --extra cu13` from the repository root (Python 3.13, CUDA 13 driver, an NVIDIA GPU) |
+| Environment | `uv sync` from the repository root (Python 3.13, CUDA 13 driver, an NVIDIA GPU) |
 | A model file | one `model.safetensors`, downloaded from the model collection ([README.md](README.md#models)) |
 | The right preset | periodic system: `omat-pbe`, `r2scan-matpes`, `oc20`, ...; molecule: `omol`, `opoly`; an unknown name raises an error listing the valid ones |
 | It works | `python examples/relax.py --checkpoint model.safetensors --driver toolkit` ends with one `RESULT` line |
@@ -106,7 +106,7 @@ the per-element references. Keys: `configs/chi/training/default.yaml`. Export wi
 ### Distill into a smaller model
 
 `commonchem_distill_*.yaml` train one or several students against a frozen teacher (`teacher_path`, a native file, default `./teacher_export`; override on the command line).
-`scripts/distill_phase2_convert.py` prepares the second phase. [docs/training.md](docs/training.md#distillation).
+`scripts/distill_direct_to_gradient.py` prepares gradient distillation. [docs/training.md](docs/training.md#distillation).
 
 ### Turn a training run into a model file
 
@@ -121,8 +121,8 @@ the per-element references. Keys: `configs/chi/training/default.yaml`. Export wi
 | `Missing 'nvalchemi_models.native' metadata` | the file is not a χ₀ model file (for example a training checkpoint) | export the run with `scripts/export_checkpoint.py`, or download a released model |
 | `PresetError: unknown preset ...` | the name is not in this file | pick one from the list in the message |
 | `DensePeriodicRefused` | a periodic structure on `omol`, `omol_nodisp` or `opoly` without the periodic image sum | serve with `dense_periodic: image_sum` |
-| `CuteDslVersionUnsupported` | `nvidia-cutlass-dsl` is not 4.9.x | `uv sync --extra cu13` |
-| training refuses the torch version | torch is not 2.15 | `uv sync --extra cu13` |
+| `CuteDslVersionUnsupported` | `nvidia-cutlass-dsl` is not 4.9.x | `uv sync` |
+| training refuses the torch version | torch is not 2.15 | `uv sync` |
 | `DispersionUnavailable` (on the first call) | the dispersion add-back is not in this release | construct without `dispersion=` (the default `"none"`) |
 | `ConstructionMismatch` | `init_from_checkpoint` got a model built for another config | use a checkpoint built for the same root |
 | a config is refused when it loads | unknown `model.routes` / `training.finetune` key, or a fine-tune no export tool writes | follow the alternative the error names |

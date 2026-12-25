@@ -9,9 +9,9 @@ checkpoint corruption.
 **Layout, and the one thing that makes this safe.** ``iter_*`` exists at TWO levels::
 
     <root>/iter_0001274000/        <- training checkpoint   (pruned)
-    <root>/chi_ema/iter_0001274000/ <- EMA sidecar           (NEVER pruned)
+    <root>/ema/iter_0001274000/     <- EMA sidecar           (NEVER pruned)
 
-Only the top level is scanned -- ``chi_ema`` is a sibling directory, not a parent of the names matched here -- so EMA
+Only the top level is scanned -- ``ema`` is a sibling directory, not a parent of the names matched here -- so EMA
 history survives pruning in full: it is the small artefact, and the one to evaluate and export from.
 
 Guards, because this is the only code that deletes anything:
@@ -48,8 +48,9 @@ __all__ = [
 
 _ITER_RE = re.compile(r"^iter_(\d+)$")
 MARKER = "latest_checkpointed_iteration.txt"
-# EMA lives under this sibling directory and is deliberately out of scope.
-EMA_SUBDIR = "chi_ema"
+# EMA lives under this sibling directory and is deliberately out of scope: the Megatron-Core trainer writes its sidecar at
+# <save>/ema/iter_<N>/rank_00000.pt (chi.trainers.mcore.training_features._ema_shared_path).
+EMA_SUBDIR = "ema"
 
 # Files only a checkpoint dir of the other trainer holds (torch_dist: common.pt + metadata.json; legacy torch: mp_rank_*/).
 # A toolkit iter dir holds state.pt (single file).
@@ -95,8 +96,9 @@ def refuse_megatron_dir(iter_dir: Path | str) -> None:
     """Raise when a toolkit restore is pointed at a checkpoint directory of the other trainer."""
     if is_megatron_iter_dir(iter_dir):
         raise ValueError(
-            f"{iter_dir} is a checkpoint of the other trainer (common.pt / metadata.json), not a toolkit one. Convert it into a "
-            "separate directory with the full-state converter and load that."
+            f"{iter_dir} is a checkpoint of the Megatron-Core trainer (common.pt / metadata.json), not a toolkit one. Export its "
+            "weights with scripts/export_mcore_checkpoint.py and start from the native file with "
+            "training.hooks.init_from_checkpoint (weights only: the optimizer and scheduler state do not carry over)."
         )
 
 
@@ -121,7 +123,7 @@ def find_prunable_checkpoints(root: Path | str, keep_last_n: int, *, keep_every:
 
     found: list[tuple[int, Path]] = []
     for child in root.iterdir():
-        # `iterdir` is NOT recursive, so <root>/chi_ema/iter_* is unreachable from here; the name check is the second
+        # `iterdir` is NOT recursive, so <root>/ema/iter_* is unreachable from here; the name check is the second
         # line of defence. Symlinks are skipped outright: `is_dir()` FOLLOWS them, so a linked `iter_*` would become a
         # deletion candidate pointing at data outside this tree. Never follow a link when the operation is a delete.
         if child.is_symlink() or not child.is_dir():

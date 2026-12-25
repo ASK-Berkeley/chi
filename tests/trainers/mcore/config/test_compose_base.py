@@ -25,11 +25,11 @@ from chi.config.runconfig import (
 from tests.config import compose_root, resolve_root, resolve_tiny
 
 
-# The default mixture (configs/chi/data/mixture/phase1.yaml): 33 datasets define the sorted dataset_id namespace.
+# The default mixture (configs/chi/data/mixture/direct_pretrain.yaml): 33 datasets define the sorted dataset_id namespace.
 V3_DATASETS = {
     "oc20_id", "oc20_md", "oc20_multi_adsorbate", "oc20_rattled", "oc20_slabs", "oc20_val_ood", "oc22_pbe",
     "oc22_val_ood_pbe", "oc25", "odac", "omat_aimd_pbe", "omat_rattled_pbe", "omc", "omol_biomolecules",
-    "omol_community", "omol_elytes", "omol_main_group", "omol_metal_complexes", "omol_reactivity", "omol_relax_v6",
+    "omol_community", "omol_elytes", "omol_main_group", "omol_metal_complexes", "omol_reactivity", "omol_relax",
     "omol_val", "omol_val_electrolytes_ood", "omol_val_id", "omol_val_metal_ligand_ood", "omol_val_uhs_ood",
     "opoly26_train_charged", "opoly26_train_charged2", "opoly26_train_fragmented", "opoly26_train_reactivity",
     "opoly26_train_unfragmented", "opoly26_val", "salex25_extra_pbe", "salex25_pbe",
@@ -58,7 +58,7 @@ def test_root_composes_to_expected_shape():
     covered = [ds for datasets in by_name.values() for ds in datasets]
     assert set(covered) == V3_DATASETS
     assert len(covered) == len(V3_DATASETS)  # each dataset in one slot
-    assert "omol_relax_v6" in by_name["omega_b97m_v"] and "oc25" in by_name["rpbe"] and "omc" in by_name["pbe"]
+    assert "omol_relax" in by_name["omega_b97m_v"] and "oc25" in by_name["rpbe"] and "omc" in by_name["pbe"]
 
 
 def test_packing_and_batch_dims_derive_from_max_atoms_per_rank():
@@ -108,7 +108,7 @@ def test_root_inline_shape():
     # training/default extended by the root; inherited fields survive.
     assert resolved.training.optimizer.name == "adam"
     assert resolved.training.batch.micro_batch_size == 58
-    assert resolved.training.precision.policy == "fp32" and resolved.model.routes.bf16_backbone is True
+    assert resolved.training.precision.policy == "fp32" and resolve_routes(resolved.model)["bf16_backbone"] is True
 
 
 def test_tiny_fixture_root_composes():

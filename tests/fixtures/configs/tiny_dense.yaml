@@ -1,0 +1,39 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The tiny fixture root with the dense attention layout: no head cutoff groups (head_cutoff_caps: null), so every head runs
+# the dense torch attention. No routes block: the routes take the backend's defaults for this layout (the bf16 backbone
+# covers the fused list attention layout only, so it resolves to false). A test fixture, not a release root.
+defaults:
+  - commonchem
+  - override /cluster: local
+  - _self_
+
+hydra:
+  searchpath:
+    - file://configs/chi
+
+job:
+  run_name: tiny_dense
+
+model:
+  hidden_size: 128
+  intermediate_size: 256
+  num_hidden_layers: 2
+  num_attention_heads: 4
+  head_dim: 32
+  head_cutoff_caps: null
+  head_group_sizes: null
+  head_group_cutoff_init: null
+  head_group_slots: null
+  head_group_datasets: null
+  pairwise_disp_hidden_size: 64
+  disp_rbf_count: 8
+
+data:
+  packing: {max_atoms_per_rank: 700, max_atoms_per_pack: 350}
+  loader: {num_workers: 0, prefetch_factor: null}
+
+training:
+  hooks:
+    cuda_graphs: {impl: none}
+  logging: {wandb: {enabled: false}}

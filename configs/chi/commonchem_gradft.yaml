@@ -10,15 +10,15 @@
 # SEED. The gradient fine-tune starts from a direct model's native checkpoint, grafted into a gradient native checkpoint
 # (the arcsinh_atom energy; warm start: fresh Adam, fresh LR schedule) whose energies are verified against the direct model:
 #   python scripts/graft_direct_to_gradient.py --direct <direct native> --out <gradient native> \
-#       --config configs/chi/commonchem_gradft.yaml [--dataset-rename <old>=<new>] --verify
+#       --config configs/chi/commonchem_gradft.yaml --verify
 # (a multi-process trainer run exports its native checkpoint first with its export tool, docs/mcore.md)
 # Launch from the graft:
 #   torchrun --standalone --nproc-per-node 8 -m chi.trainers.toolkit.main -c configs/chi/commonchem_gradft.yaml \
 #       training.hooks.init_from_checkpoint=<gradient native> training.checkpoint.save=<rundir>/commonchem_gradft
 #
 # Precision: bf16 backbone with fp32 residual (training/gradft.yaml); the list attention with
-# model.kernel_precision bf16 and its bf16 double backward. The high-precision fp32 phase is
-# commonchem_gradft_high_precision.yaml (its header says how it continues from this phase).
+# model.kernel_precision bf16 and its bf16 double backward. High-precision gradient fine-tuning is
+# commonchem_gradft_high_precision.yaml (its header says how it continues from this run).
 defaults:
   - cluster: example
   - training: gradft
@@ -27,7 +27,7 @@ defaults:
   - data/mixture: gradft
   - data/stats: commonchemfull_f50_nod3
   - data/element_refs: commonchemfull_nod3
-  - data/embedding_groups: commonchemfull_phase1
+  - data/embedding_groups: commonchemfull
   - supervision: commonchemfull_efs_grad
   - _self_
 
@@ -38,7 +38,7 @@ job:
 # Identical to commonchem.yaml's model block (the test enforces it) except:
 #   direct_forces: false   the gradient heads (on the list attention, with the geometry gradients and the double backward).
 #     Memory: the fused fp32 RMSNorm / SwiGLU kernels and, on this bf16 line, the bf16 pre-attention / pre-MLP and
-#     q / k norms keep the double-backward footprint within the memory budget at 19950 max atoms per rank. The second phase inherits the fp32 variants.
+#     q / k norms keep the double-backward footprint within the memory budget at 19950 max atoms per rank. High-precision gradient fine-tuning inherits the fp32 variants.
 model:
   head_group_cutoff_init: [5.0, 5.0]
   embed_cutoff_caps: [6.0, 30.0]
@@ -47,24 +47,18 @@ model:
   pairwise_disp_hidden_size: 512
   embedding_learnable_cutoff_init: 5.0
   head_group_slots: {pbe: [0], rpbe: [0], omega_b97m_v: [0, 1]}
-  head_group_datasets: {omol_relax_v7: [0, 1], omol_val: [0, 1], omol_val_id: [0, 1], omol_val_electrolytes_ood: [0, 1],
+  head_group_datasets: {omol_relax: [0, 1], omol_val: [0, 1], omol_val_id: [0, 1], omol_val_electrolytes_ood: [0, 1],
                         omol_val_metal_ligand_ood: [0, 1], omol_val_uhs_ood: [0, 1], opoly26_val: [0, 1],
                         omc: [0], odac: [0], oc25: [0], oc20_val_ood: [0], oc22_val_ood_pbe: [0]}
   use_transformer_engine: true
   lattice_overflow_check: deferred
   head_down_mult: 0.1
   direct_forces: false
-  routes:
-    bf16_backbone: true
-    fused_swiglu: auto
-    fused_norms: auto
-    # The second phase (commonchem_gradft_high_precision.yaml) turns the compiled split off.
-    compiled_force_vjp: true
 
 # 57 packs of 350 atoms per rank. The OC25 no-solvent split comes in through the catalog / mixture groups above.
 data:
   canonical_cell: true
-  dataset_embedding_groups: {omol_relax_v7: omega_b97m_v_omol, salex25_pbe: pbe_salex, salex25_extra_pbe: pbe_salex}
+  dataset_embedding_groups: {omol_relax: omega_b97m_v_omol, salex25_pbe: pbe_salex, salex25_extra_pbe: pbe_salex}
   filters: {fmax: {omat_aimd_pbe: 50.0, omat_rattled_pbe: 50.0, omc: 20.0, odac: 20.0}}
   packing: {max_atoms_per_rank: 19950, max_atoms_per_pack: 350}
   loader: {num_workers: 12, prefetch_factor: 4}

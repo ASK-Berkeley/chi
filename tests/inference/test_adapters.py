@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The inference front ends of ``chi.inference`` on a tiny random Chi model, CPU, canonical torch path (``optimized=False``).
+"""The inference front ends of ``chi.inference`` on a tiny random Chi model, CPU, canonical torch path (``backend="torch"``).
 
 ``ChiPotential`` against the shared ``make_predictor``, the mapping packer, the ASE calculator, the toolkit wrapper, preset and
 precision switching, and finite differences of the energy against the forces and the stress (high-precision class)."""
@@ -91,7 +91,7 @@ def model() -> ChiModel:
 
 @pytest.fixture(scope="module")
 def potential(model) -> ChiPotential:
-    return ChiPotential(model, optimized=False)
+    return ChiPotential(model, backend="torch")
 
 
 def _molecule() -> SystemInput:
@@ -212,13 +212,73 @@ def test_ase_molecule_has_no_stress(potential):
         atoms.get_stress()
 
 
-def test_ase_multiplicity_maps_to_2s(potential):
+def test_ase_multiplicity_is_the_systeminput_multiplicity(potential):
     atoms = _atoms(_molecule())
     atoms.info["spin"] = 3
-    assert atoms_to_system(atoms).spin == 2
+    assert atoms_to_system(atoms).multiplicity == 3
     atoms.info["spin"] = 0
     with pytest.raises(ValueError, match="multiplicity"):
         atoms_to_system(atoms)
+
+
+def _strained_atoms(step: int):
+    """One ``Atoms`` per step of an NPT-like loop: the cell and the positions scaled together, the same species."""
+    e = 0.004 * step
+    return _atoms(_crystal(torch.diag(torch.tensor([e, -0.5 * e, 0.25 * e], dtype=torch.float64))))
+
+
+def test_ase_calculator_keeps_one_mapping_while_the_structure_is_the_same(potential):
+    """A new cell tensor every step makes the model rebind its plan (~0.2 s per call): the calculator writes the new positions and cell
+    into the SAME tensors, and every step equals a calculator that builds a fresh mapping."""
+    atoms = _strained_atoms(0)
+    calc = ChiCalculator(potential)
+    atoms.calc = calc
+    atoms.get_potential_energy()
+    ptrs = {k: v.data_ptr() for k, v in calc._packed[1].items()}
+    for step in range(1, 21):
+        moved = _strained_atoms(step)
+        atoms.set_cell(moved.get_cell(), scale_atoms=False)
+        atoms.set_positions(moved.get_positions())
+        fresh = ChiCalculator(potential)
+        ref = moved.copy()
+        ref.calc = fresh
+        assert atoms.get_potential_energy() == ref.get_potential_energy(), step
+        assert np.array_equal(atoms.get_forces(), ref.get_forces()), step
+        assert np.array_equal(atoms.get_stress(), ref.get_stress()), step
+        assert {k: v.data_ptr() for k, v in calc._packed[1].items()} == ptrs, step
+
+
+def test_ase_calculator_rebuilds_the_mapping_when_the_structure_changes(potential):
+    atoms = _atoms(_crystal())
+    calc = ChiCalculator(potential)
+    atoms.calc = calc
+    atoms.get_potential_energy()
+    first = calc._packed[1]
+    atoms.set_positions(atoms.get_positions() + 0.01)
+    atoms.get_potential_energy()
+    assert calc._packed[1] is first
+    numbers = atoms.get_atomic_numbers()
+    numbers[0] = 8  # species
+    atoms.set_atomic_numbers(numbers)
+    atoms.get_potential_energy()
+    second = calc._packed[1]
+    assert second is not first and second["atomic_numbers"].tolist()[0] == 8
+    atoms.set_pbc([True, True, False])  # periodicity
+    atoms.get_potential_energy()
+    third = calc._packed[1]
+    assert third is not second and third["pbc"].tolist() == [[True, True, False]]
+    # spin: the mapping call alone (the test preset takes only neutral singlets and refuses the prediction)
+    mapping = calc._mapping(atoms, None, 3)
+    assert mapping is not third and mapping["spin"].tolist() == [2] and calc._packed[1] is mapping
+
+
+def test_ase_calculator_refuses_a_non_finite_position_on_the_reused_mapping(potential):
+    atoms = _atoms(_crystal())
+    atoms.calc = ChiCalculator(potential)
+    atoms.get_potential_energy()
+    atoms.positions[0, 0] = float("nan")
+    with pytest.raises(ValueError, match="non-finite position"):
+        atoms.get_potential_energy()
 
 
 # --------------------------------------------------------------------------------------------- 4. toolkit wrapper
@@ -284,14 +344,14 @@ def test_the_model_package_does_not_check_a_nonfinite_position(potential):
 
 # --------------------------------------------------------------------------------------------- 5. presets and precision class
 def test_select_preset_switches_the_served_head():
-    pot = ChiPotential(_model(preset="preset_a"), optimized=False)
+    pot = ChiPotential(_model(preset="preset_a"), backend="torch")
     mapping = _mapping([_crystal()])
     ea = pot.predict(mapping, EFS)["energy"].clone()
     pot.select_preset("preset_b")
     assert pot.model.served_preset == "preset_b"
     eb = pot.predict(mapping, EFS)["energy"]
     assert not torch.equal(ea, eb)
-    ref_b = ChiPotential(_model(preset="preset_b"), optimized=False).predict(mapping, EFS)["energy"]
+    ref_b = ChiPotential(_model(preset="preset_b"), backend="torch").predict(mapping, EFS)["energy"]
     assert torch.equal(eb, ref_b)
     with pytest.raises(ValueError, match="unknown preset"):
         pot.select_preset("no_such_preset")
@@ -306,7 +366,7 @@ def test_with_precision_keeps_weights_and_preset():
     assert hp.served_preset == "preset_b" == base.served_preset
     a, b = base.state_dict(), hp.state_dict()
     assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
-    assert ChiPotential(hp, optimized=False).high_precision
+    assert ChiPotential(hp, backend="torch").high_precision
 
 
 def test_with_serving_dense_periodic_keeps_weights_preset_and_class():
@@ -317,17 +377,10 @@ def test_with_serving_dense_periodic_keeps_weights_preset_and_class():
     assert img.serving.high_precision and img.served_preset == "preset_b"
     a, b = base.state_dict(), img.state_dict()
     assert a.keys() == b.keys() and all(torch.equal(a[k], b[k]) for k in a)
-    assert ChiPotential(img, optimized=False).dense_periodic == "image_sum"
+    assert ChiPotential(img, backend="torch").dense_periodic == "image_sum"
     assert with_serving(img, dense_periodic="plain").serving.dense_periodic == "plain"
     with pytest.raises(ValueError, match="dense_periodic"):
         with_serving(base, dense_periodic="images")
-
-
-def test_image_sum_is_refused_on_the_optimized_default_class():
-    img = with_serving(_model(), dense_periodic="image_sum")
-    with pytest.raises(ValueError, match="high_precision=True or optimized=False"):
-        ChiPotential(img, optimized=True)  # refused before any execution is prepared (no CUDA needed)
-    assert ChiPotential(img, optimized=False).dense_periodic == "image_sum"
 
 
 # --------------------------------------------------------------------------------------------- 6. finite differences
@@ -341,7 +394,7 @@ ENERGY_JITTER_BOUND = 1e-5  # eV
 
 @pytest.fixture(scope="module")
 def hp_potential() -> ChiPotential:
-    return ChiPotential(with_precision(_model(), True), optimized=False)
+    return ChiPotential(with_precision(_model(), True), backend="torch")
 
 
 def _energy(pot, system) -> float:
@@ -440,3 +493,103 @@ def _fp64_network_fd(synthetic_batch, periodic, pos0):
             worst = max(worst, abs(-(energy(p) - energy(m)) / (2 * h) - float(forces[a, c])))
     assert float(forces[:2].abs().max()) > 1e-2
     assert worst <= 1e-6
+
+
+# --------------------------------------------------------------------------------------------- 7. the backend choice
+def test_backend_torch_serves_on_cpu(model):
+    pot = ChiPotential(model, backend="torch")
+    assert pot.backend == "torch"
+    out = pot.predict(_mapping([_molecule()]), ("energy", "forces"))
+    assert torch.isfinite(out["energy"]).all() and torch.isfinite(out["forces"]).all()
+
+
+def test_backend_cute_refuses_a_cpu_model(model):
+    with pytest.raises(ValueError, match="backend='cute' requires a CUDA device"):
+        ChiPotential(model)
+    with pytest.raises(ValueError, match="backend='cute' requires a CUDA device"):
+        ChiPotential(model, backend="cute")
+
+
+@pytest.mark.parametrize("bad", ["optimized", "", "CUTE", None])
+def test_unknown_backend_raises(model, bad):
+    with pytest.raises(ValueError, match="'cute' or 'torch'"):
+        ChiPotential(model, backend=bad)
+
+
+def test_the_old_optimized_keyword_is_gone(model):
+    with pytest.raises(TypeError, match="optimized"):
+        ChiPotential(model, optimized=False)
+
+
+# --------------------------------------------------------------------------------------------- 8. one spin convention
+def test_a_doublet_is_the_same_mapping_on_all_three_routes(potential):
+    pytest.importorskip("nvalchemi")
+    from nvalchemi.data import AtomicData, Batch
+
+    from chi.inference.toolkit import batch_to_mapping
+
+    mol = _molecule()
+    atoms = _atoms(mol)
+    atoms.info["spin"] = 2
+    via_ase = _mapping([atoms_to_system(atoms)])
+    via_input = _mapping([SystemInput(**{**mol.__dict__, "multiplicity": 2})])
+    data = AtomicData(
+        positions=mol.positions.clone(),
+        atomic_numbers=mol.atomic_numbers.long(),
+        cell=mol.cell.reshape(1, 3, 3).clone(),
+        pbc=mol.pbc.reshape(1, 3).clone(),
+        spin=torch.tensor([[2.0]]),
+    )
+    via_toolkit = batch_to_mapping(Batch.from_data_list([data], device="cpu"), torch.device("cpu"))
+    for m in (via_ase, via_input, via_toolkit):
+        assert m["spin"].tolist() == [1] and m["spin"].dtype == torch.int32
+    for k in via_input:
+        assert torch.equal(via_ase[k], via_input[k]) and torch.equal(via_toolkit[k], via_input[k]), k
+    assert _mapping([mol])["spin"].tolist() == [0]  # the default multiplicity 1 is the model's singlet
+
+
+@pytest.mark.parametrize("bad", [0, -1, 1.5])
+def test_systeminput_multiplicity_must_be_an_integer_of_at_least_one(bad):
+    mol = _molecule()
+    with pytest.raises(ValueError, match="multiplicity"):
+        SystemInput(**{**mol.__dict__, "multiplicity": bad})
+
+
+def test_the_old_spin_field_is_gone():
+    mol = _molecule()
+    with pytest.raises(TypeError, match="spin"):
+        SystemInput(**{**mol.__dict__, "spin": 1})
+
+
+def _format1_model() -> ChiModel:
+    """The same two-slot network without presets (a format-1 file: a from-scratch / student export)."""
+    cfg = tiny_config(
+        {
+            "grad_stack": {
+                "kind": "stacked_gradient_energy_force_stress",
+                "slots": [_slot("pa", "ds_a"), _slot("pb", "ds_b")],
+            }
+        },
+        DATASETS,
+        dataset_embedding_groups={"ds_a": "ds_a", "ds_b": "ds_b"},
+    )
+    model = ChiModel(cfg, serving=ChiServing(high_precision=False), device="cpu")
+    model.potential.load_state_dict(tiny_network(cfg, seed=0).state_dict())
+    return model.eval()
+
+
+def test_a_file_without_presets_needs_a_dataset_and_dataset_sets_the_default():
+    from nvalchemi_models.models.chi._presets import PresetError
+
+    model = _format1_model()
+    mapping = systems_to_mapping([_molecule()], DATASETS, "cpu")
+    with pytest.raises(PresetError, match=r"no presets and serves 2 datasets \(ds_a, ds_b\)"):
+        ChiPotential(model, backend="torch").predict(mapping, EFS)
+    import dataclasses
+
+    named = systems_to_mapping([dataclasses.replace(_molecule(), dataset="ds_b")], DATASETS, "cpu")
+    want = ChiPotential(model, backend="torch").predict(named, EFS)["energy"]
+    got = ChiPotential(model, backend="torch", dataset="ds_b").predict(mapping, EFS)["energy"]
+    assert torch.equal(got, want)
+    with pytest.raises(ValueError, match="unknown dataset 'ds_z'"):
+        ChiPotential(model, backend="torch", dataset="ds_z")

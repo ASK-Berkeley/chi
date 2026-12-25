@@ -14,6 +14,12 @@ then, on the freshly built training network (``train_model.potential``):
 3. freezes everything else (backbone, the old head rows through a gradient mask, the old embedding-group rows; optionally the
    norms / biases stay trainable).
 
+A FULL fine-tune (``freeze_backbone: false``, no LoRA) trains the whole network instead: the backbone, the norms, the embedding and the
+head rows of the slot it serves (``new_slot.into``, or the new slot); only the other base slots' head rows (and, with a new slot, the base
+embedding-group rows) stay masked. Its base is a file without LoRA variants: the 1-slot cut of a release preset
+(``scripts/cut_release_slot.py --full``, the preset's adapter folded in), since a trainable backbone leaves every adapter trained against
+the old one. :func:`chi.export.finetune_variant.export_full_finetune` writes the result as a standalone file serving one preset.
+
 The optimizer builds over the ``requires_grad`` parameters only.
 """
 
@@ -54,6 +60,9 @@ __all__ = [
     "adapter_checkpoint_info",
     "apply_finetune",
     "configure_trainable",
+    "lora_variants",
+    "refuse_lora_variant_base",
+    "slot_index",
     "fit_element_refs",
     "load_adapter_weights",
     "load_base",
@@ -70,6 +79,10 @@ class FinetuneSettings:
     base_checkpoint: str
     lora: LoRAConfig | None
     freeze_backbone: bool = True
+    base_release: str | None = (
+        None  # base.release: the release file the base was cut from (the export's preset / identity source)
+    )
+    base_preset: str | None = None  # base.preset: the release preset the base was cut for
     new_slot_name: str | None = None
     seed: int = 0
     into: str | None = None  # new_slot.into: no new slot, the datasets join an existing group
@@ -100,6 +113,8 @@ class FinetuneSettings:
             base_checkpoint=str(path),
             lora=LoRAConfig.from_cfg(lora_cfg) if use_lora else None,
             freeze_backbone=bool(cfg.get("freeze_backbone", True)),
+            base_release=base.get("release"),
+            base_preset=base.get("preset"),
             new_slot_name=new_slot.get("name"),
             into=new_slot.get("into"),
             init_from=new_slot.get("init_from"),
@@ -139,8 +154,12 @@ def configure_trainable(
         lrep = apply_lora(network, settings.lora, seed=settings.seed)
         info["lora_modules"] = len(lrep.modules)
         info["lora_params"] = lrep.n_lora_params
-    # the head stacks hold the new slot's rows (the old ones are masked, not frozen: they share a tensor)
-    masked = mask_old_slots(network, n_base)
+    # the head stacks hold the new slot's rows (the old ones are masked, not frozen: they share a tensor); a full fine-tune of an
+    # existing slot (new_slot.into) trains that slot's rows too
+    keep_slots = []
+    if not settings.freeze_backbone and settings.into:
+        keep_slots = [slot_index(base_cfg, settings.into)]
+    masked = mask_old_slots(network, n_base, keep=keep_slots)
     keep = ["heads."]
     emb = getattr(getattr(getattr(network, "model", None), "embed_tokens", None), "dataset_embedding", None)
     if emb is not None and emb.weight.shape[0] > len(group_names(base_cfg)):
@@ -155,6 +174,32 @@ def configure_trainable(
     return info
 
 
+def slot_index(cfg: Any, slot: str) -> int:
+    """The global index of head slot ``slot`` (its energy task without ``_energy``) in ``cfg``'s stacked heads."""
+    tasks = [sl["energy_task"] for stack in (cfg.heads or {}).values() for sl in stack["slots"]]
+    if f"{slot}_energy" not in tasks:
+        raise ValueError(f"finetune: no head slot {slot!r} in the base ({[t.removesuffix('_energy') for t in tasks]})")
+    return tasks.index(f"{slot}_energy")
+
+
+def lora_variants(cfg: Any) -> list[str]:
+    """The LoRA variants a construction record carries (``variants.<name>.lora`` set)."""
+    variants = getattr(cfg, "variants", None) if not isinstance(cfg, dict) else cfg.get("variants")
+    return sorted(n for n, v in (variants or {}).items() if (v or {}).get("lora"))
+
+
+def refuse_lora_variant_base(path: str, cfg: Any) -> None:
+    """A full fine-tune's base must carry no LoRA variant: the backbone trains, so every adapter trained against it would no longer
+    serve what it was trained for. The 1-slot cut of the preset (the adapter folded in) is the base to use."""
+    lv = lora_variants(cfg)
+    if lv:
+        raise ValueError(
+            f"training.finetune.freeze_backbone=false: the base {path} carries LoRA variants {lv} (a release file); a full fine-tune "
+            "trains the backbone those adapters were trained against. Cut the preset to fine-tune first (scripts/cut_release_slot.py "
+            "<release file> <preset> <out> --full, its adapter folded in) and use the cut as training.finetune.base.checkpoint."
+        )
+
+
 def apply_finetune(
     train_model: torch.nn.Module, run_config: Any, settings: FinetuneSettings, *, rank: int = 0
 ) -> dict[str, Any]:
@@ -162,6 +207,8 @@ def apply_finetune(
     ``train_model.config``) and set up the PEFT + freeze."""
     network = train_model.potential
     base_cfg, base_state, base_source = _load_base(settings.base_checkpoint)
+    if not settings.freeze_backbone:
+        refuse_lora_variant_base(settings.base_checkpoint, base_cfg)
     # the base's presets / variants / isolated-atom references travel into every checkpoint of the run (chi.export.serving_metadata)
     remember_source(train_model, base_source)
     n_base = slot_count(base_cfg.heads)
@@ -261,6 +308,9 @@ def adapter_checkpoint_info(settings: FinetuneSettings) -> dict[str, Any]:
             "head_dim": settings.lora.head_dim,
         },
         "freeze_backbone": settings.freeze_backbone,
+        "into": settings.into,
+        "base_release": settings.base_release,
+        "base_preset": settings.base_preset,
     }
 
 

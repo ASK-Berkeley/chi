@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# The second phase of the gradient fine-tune: a short fine-tune on top of phase 1 (commonchem_gradft.yaml, the bf16 line)
+# High-precision gradient fine-tuning: a short fine-tune on top of gradient fine-tuning (commonchem_gradft.yaml, the bf16 line)
 # in the HIGH-PRECISION class, the class that MD / relaxation inference runs
 # (the high-precision class). Weights stay bf16 GEMM operands:
 #   model:
@@ -14,17 +14,17 @@
 #     remaining fp32 GEMMs on the bf16x9 emulation (CUBLAS_EMULATE_SINGLE_PRECISION=1), both exported by the trainer
 #     before its first GEMM (chi.trainers.shared.tf32), so no launcher env is needed.
 #
-# Continuing from phase 1 (a weights-only warm start: fresh Adam, fresh short schedule from step 0; the phase-1 optimizer state is
-# not carried, since its moments belong to the bf16-line step). Both phases have gradient heads, so no graft:
-#   1. Export phase 1's last checkpoint to a native checkpoint (its EMA by default; --weights raw for the live weights):
-#          python scripts/export_checkpoint.py --ckpt <phase1_run> --out <p1>.safetensors --verify
+# Continuing from gradient fine-tuning (a weights-only warm start: fresh Adam, fresh short schedule from step 0; its optimizer state is
+# not carried, since its moments belong to the bf16-line step). Both runs have gradient heads, so no graft:
+#   1. Export the gradient fine-tuning run's last checkpoint to a native checkpoint (its EMA by default; --weights raw for the live weights):
+#          python scripts/export_checkpoint.py --ckpt <gradient fine-tuning run> --out <gradft>.safetensors --verify
 #   2. Launch from it:
 #          python -m chi.trainers.toolkit.main -c configs/chi/commonchem_gradft_high_precision.yaml \
-#              training.hooks.init_from_checkpoint=<p1>.safetensors training.checkpoint.save=<rundir>/commonchem_gradft_high_precision
+#              training.hooks.init_from_checkpoint=<gradft>.safetensors training.checkpoint.save=<rundir>/commonchem_gradft_high_precision
 #      (a later segment of the chain resumes from training.checkpoint.load=<rundir>/commonchem_gradft_high_precision; the warm
 #      start is then ignored).
-# (A FULL resume of the phase-1 checkpoint would also load, since the parameter set and the optimizer groups do
-# not depend on the precision class, but it carries phase 1's step count, LR schedule and Adam moments.)
+# (A FULL resume of the gradient fine-tuning checkpoint would also load, since the parameter set and the optimizer groups do
+# not depend on the precision class, but it carries that run's step count, LR schedule and Adam moments.)
 defaults:
   - commonchem_gradft
   - _self_
@@ -33,11 +33,6 @@ job:
   run_name: commonchem_gradft_high_precision
 
 model:
-  routes:
-    # eager: compiling the high-precision GEMM routes is not faster, and Inductor does not reproduce their eager numerics
-    # (bf16w GEMMs); keep this false
-    compiled_force_vjp: false
-    bf16_backbone: false
   kernel_precision: six_term
   linear_gemm_impl: bf16w
 
@@ -49,12 +44,12 @@ training:
   schedule:
     train_iters: 20000
   optimizer:
-    # from phase 1's floor (min_lr 1e-6) linearly to 0 over the horizon, no warmup (a warm start); the envelope group
-    # stays frozen (phase 1's hooks.lr_warmup_envelope)
+    # from gradient fine-tuning's floor (min_lr 1e-6) linearly to 0 over the horizon, no warmup (a warm start); the envelope group
+    # stays frozen (gradient fine-tuning's hooks.lr_warmup_envelope)
     lr: 1.0e-6
     min_lr: 0.0
     lr_decay_style: linear
     lr_warmup_iters: 0
     lr_decay_iters: 20000
   checkpoint:
-    load: null   # a resume directory of this run (the first launch starts from phase 1's export, see the steps above)
+    load: null   # a resume directory of this run (the first launch starts from the gradient fine-tuning export, see the steps above)

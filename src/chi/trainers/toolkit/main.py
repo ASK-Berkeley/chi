@@ -15,6 +15,7 @@ sibling modules of :mod:`chi.trainers.toolkit`. Sample-based schedule knobs are 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import random
 from pathlib import Path
@@ -40,8 +41,11 @@ from nvalchemi_models.models.chi.training import (
     set_torch_fallback_allowed,
 )
 
+from chi import startup
 from chi.config.runconfig import (
     build_resolved_config,
+    check_finetune_bf16_backbone,
+    check_sampler_index_cache,
     check_site_paths,
     make_model_config,
     resolve_precision_env,
@@ -66,7 +70,7 @@ from chi.trainers.toolkit.optim import (
     toolkit_optimizer_setup,
     zero1_bucket_view_kwargs,
 )
-from chi.trainers.toolkit.routes import training_routes
+from chi.trainers.toolkit.routes import routes_line, training_routes
 from chi.trainers.toolkit.step_graph import disable as disable_step_graph
 from chi.trainers.toolkit.step_graph import has_step_graph
 from chi.trainers.toolkit.step_graph import shutdown as shutdown_step_graph
@@ -158,7 +162,7 @@ def _prepare_network(
             f"device: {exc}"
         ) from exc
     if rank == 0:
-        for line in lines:
+        for line in [routes_line(trainer_options), *lines]:
             logger.info("%s", line)
 
 
@@ -430,7 +434,7 @@ def warm_start(
     """``training.hooks.init_from_checkpoint``: a fresh run from native checkpoints' weights (the master pre-round of the trainer keeps
     an already-rounded checkpoint). Multi-student: a ``{name: checkpoint}`` map or a directory with ``students.json``. A distillation
     student's hidden-matching projection rides beside its checkpoint (``distill_proj.safetensors``) and is loaded with it, as in the
-    Megatron-Core build: a phase-2 warm start carries phase 1's projection. Returns ``[(student, checkpoint, projection loaded)]``."""
+    Megatron-Core build: a gradient distillation warm start carries the direct student's projection. Returns ``[(student, checkpoint, projection loaded)]``."""
     from chi.distill.distill import load_distill_proj, resolve_student_init
 
     if multi_student:
@@ -475,6 +479,7 @@ def main() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         force=True,
     )
+    startup.mark_launch()
     check_torch_version(torch.__version__)
     # training keeps the torch reference for a kernel this GPU lacks (warned once); inference never does
     set_torch_fallback_allowed(True)
@@ -500,8 +505,25 @@ def main() -> None:
     # training.distill.teacher_export: distillation on the toolkit DistillationStrategy (chi.distill.distill)
     distill_cfg = t_cfg.get("distill")
     distill_on = bool(distill_cfg and distill_cfg.get("teacher_export"))
+    # training.distill.on_policy: the toolkit's on-policy segment loop (the student's own dynamics generate the frames the teacher
+    # labels; chi.distill.on_policy). No dataset stream: the structures come from the block.
+    on_policy_cfg = distill_cfg.get("on_policy") if distill_on else None
+    if distill_cfg is not None and distill_cfg.get("on_policy") is not None and not distill_on:
+        raise ValueError(
+            "training.distill.on_policy needs training.distill.teacher_export (the teacher that labels the frames)"
+        )
+    on_policy_settings = None
+    if on_policy_cfg is not None:
+        from chi.distill.on_policy import parse_on_policy
+
+        on_policy_settings = parse_on_policy(on_policy_cfg, world_size=world_size)
+        if t_cfg.hooks.get("distill") is not None and bool(t_cfg.hooks.distill.get("enabled", False)):
+            raise ValueError(
+                "training.distill.on_policy is not combinable with the hidden-state distillation (training.hooks.distill)"
+            )
     # Knobs only the multi-process trainer reads, set to an active value, raise instead of being ignored.
     check_site_paths(run_cfg)  # the dataset root and the run dir are set (cluster.data_path_full / cluster.run_dir)
+    check_sampler_index_cache(run_cfg)  # warns when the sampler index is not cached on the shared filesystem
     validate_trainer_knobs(run_cfg, "toolkit")
     # A sample-based (multi-process trainer) schedule in optimizer steps, by the global batch.
     train_iters, opt_cfg = resolve_iteration_schedule(t_cfg)
@@ -540,9 +562,18 @@ def main() -> None:
     _sharding_mode(t_cfg)  # a mistyped training.toolkit.sharding raises before anything is built
     # Validates training.precision.policy before the (potentially huge) model builds.
     model_config = make_model_config(run_cfg)
-    distill = ToolkitDistillation.setup(
-        run_cfg, model_config, torch.device(device) if torch.device(device).type == "cuda" else torch.device("cuda", 0)
-    )
+    check_finetune_bf16_backbone(run_cfg, bool(model_config["routes"]["bf16_backbone"]))
+    hooks_distill = validate_distill_config(run_cfg)
+    with (
+        startup.stage("teacher load", str(hooks_distill.teacher_path))
+        if hooks_distill.enabled
+        else contextlib.nullcontext()
+    ):
+        distill = ToolkitDistillation.setup(
+            run_cfg,
+            model_config,
+            torch.device(device) if torch.device(device).type == "cuda" else torch.device("cuda", 0),
+        )
     if distill is not None:
         from chi.trainers.toolkit.training_fn import set_validation_zero_losses
 
@@ -555,32 +586,34 @@ def main() -> None:
     eval_only = bool(t_cfg.schedule.get("eval_only", False))
     student_specs = distill.cfg.students if distill is not None else ()
     chi_model: Any
-    if len(student_specs) > 1:
-        # multi-student distillation: N students in ONE module, one teacher forward per batch
-        from chi.distill.distill import student_run_cfg
-        from chi.distill.multi_student import ToolkitMultiStudent
+    with startup.stage("model build") as build_out:
+        if len(student_specs) > 1:
+            # multi-student distillation: N students in ONE module, one teacher forward per batch
+            from chi.distill.distill import student_run_cfg
+            from chi.distill.multi_student import ToolkitMultiStudent
 
-        if _sharding_mode(t_cfg) != "ddp":
-            raise ValueError(
-                "multi-student distillation on the toolkit trainer supports training.toolkit.sharding=ddp only"
-            )
-        students, chi_model, student_options = {}, {}, {}
-        for name, student_overrides in student_specs:
-            students[name], chi_model[name], student_options[name] = build_train_model(
-                student_run_cfg(run_cfg, student_overrides), device=device
-            )
-            _attach_distill_projection(distill, students[name])
-        model = ToolkitMultiStudent(students)
-        trainer_options = next(iter(student_options.values()))
-    else:
-        model, chi_model, trainer_options = build_train_model(run_cfg, device=device)
-        if distill is not None:
-            _attach_distill_projection(distill, model)
+            # training.toolkit.sharding=ddp: checked with the config (validate_trainer_knobs)
+            students, chi_model, student_options = {}, {}, {}
+            for name, student_overrides in student_specs:
+                students[name], chi_model[name], student_options[name] = build_train_model(
+                    student_run_cfg(run_cfg, student_overrides), device=device
+                )
+                _attach_distill_projection(distill, students[name])
+            model = ToolkitMultiStudent(students)
+            trainer_options = next(iter(student_options.values()))
+        else:
+            model, chi_model, trainer_options = build_train_model(run_cfg, device=device)
+            if distill is not None:
+                _attach_distill_projection(distill, model)
+        build_out["detail"] = f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f}M parameters"
     init_from_ckpt = effective_init_from_checkpoint(
         t_cfg.hooks.get("init_from_checkpoint"), t_cfg.checkpoint.get("load"), rank
     )
     if init_from_ckpt:
-        warm_start(model, init_from_ckpt, multi_student=len(student_specs) > 1, distill=distill is not None, rank=rank)
+        with startup.stage("checkpoint load", f"initial weights from {init_from_ckpt}"):
+            warm_start(
+                model, init_from_ckpt, multi_student=len(student_specs) > 1, distill=distill is not None, rank=rank
+            )
     ft_cfg = t_cfg.get("finetune")
     if ft_cfg is not None and ft_cfg.get("enabled", False):
         # training.finetune: PEFT of a finished gradient model at a NEW level of theory (LoRA on the decoder linears + a new
@@ -591,7 +624,9 @@ def main() -> None:
             )
         if distill is not None or len(student_specs) > 1:
             raise ValueError("training.finetune is not combinable with distillation / multi-student training")
-        if _apply_finetune(model, run_cfg, ft_cfg, rank):
+        with startup.stage("fine-tune setup", "the base model and the new head"):
+            fit_refs_job = _apply_finetune(model, run_cfg, ft_cfg, rank)
+        if fit_refs_job:
             return  # a fit_refs job: the references are written
     # the model package's training routes (precision line, fused kernels, double backward, compiled force vjp, step graph)
     for sname, student in iter_students(model):
@@ -719,41 +754,57 @@ def main() -> None:
     )
 
     if distill_on:
-        from nvalchemi.training.distillation import DistillationStrategy
-
         from chi.distill.distill import (
-            DISTILL_SIGNALS,
-            check_switch_agreement,
-            distill_training_fn,
+            describe_precision_classes,
             load_teacher,
+            mixture_datasets,
             switches_snapshot,
+            teacher_label_strategy,
         )
 
-        teacher = load_teacher(
-            str(distill_cfg.teacher_export),
-            device=device,
-            high_precision=bool(distill_cfg.get("teacher_high_precision", True)),
-            wrapper=dict(distill_cfg.get("wrapper") or {}) or None,
-        )
+        with startup.stage("teacher load", str(distill_cfg.teacher_export)):
+            teacher = load_teacher(
+                str(distill_cfg.teacher_export),
+                device=device,
+                high_precision=bool(distill_cfg.get("teacher_high_precision", False)),
+                preset=distill_cfg.get("teacher_preset"),
+                dense_periodic=distill_cfg.get("teacher_dense_periodic"),
+                wrapper=dict(distill_cfg.get("wrapper") or {}) or None,
+                dataset_names=sorted(set(run_cfg.data.dataset_order)),
+                required_datasets=mixture_datasets(run_cfg),
+            )
         logger.info("switches after the student build + the teacher build: %s", switches_snapshot())
-        diff = check_switch_agreement(
-            model.config,
+        logger.info(describe_precision_classes(model.config, teacher))
+        on_policy_kwargs: dict[str, Any] = {}
+        if on_policy_cfg is not None:
+            from chi.distill.on_policy import build_on_policy
+
+            on_policy, reference_dataset, _, on_policy_signals, progress = build_on_policy(
+                on_policy_settings,
+                model,
+                teacher.raw(),  # the scorer translates its structures' ids itself; the strategy's teacher translates the datapath's
+                device=device,
+                workdir=str(t_cfg.checkpoint.get("save") or "."),
+                rank=rank,
+                world_size=world_size,
+                resuming=bool(t_cfg.checkpoint.get("load")),
+            )
+            on_policy_kwargs = {"on_policy": on_policy, "reference_dataset": reference_dataset}
+            hooks = [*hooks, progress.hook()]
+        strategy = teacher_label_strategy(
+            model,
             teacher,
-            allow=bool(distill_cfg.get("allow_switch_mismatch", False)),
-        )
-        if diff:
-            logger.warning("training.distill.allow_switch_mismatch: teacher / student switches differ: %s", diff)
-        strategy = DistillationStrategy(
-            models={"student": model, "teacher": teacher},
-            optimizer_configs={"student": optimizer_configs},
+            optimizer_configs=optimizer_configs,
             loss_fn=loss_fn,
-            training_fn=distill_training_fn,
-            teacher_signals=frozenset(distill_cfg.get("signals") or DISTILL_SIGNALS),
-            label_missing=bool(distill_cfg.get("label_missing", True)),
-            devices=[device],
+            distill_cfg=distill_cfg,
+            device=device,
+            teacher_signals=on_policy_signals if on_policy_cfg is not None else None,
             num_steps=train_iters,
             hooks=hooks,
+            **on_policy_kwargs,
         )
+        if on_policy_cfg is not None:
+            progress.strategy = strategy
     else:
         strategy = TrainingStrategy(
             models=model,
@@ -779,14 +830,15 @@ def main() -> None:
         from chi.trainers.toolkit.hooks.checkpoint import restore_strategy_state
 
         resume_cfg = t_cfg.hooks.resume
-        state = restore_strategy_state(
-            strategy,
-            load_dir,
-            lr_discount_factor=float(resume_cfg.get("lr_discount_factor", 1.0) or 1.0),
-            override_opt_param_scheduler=bool(resume_cfg.get("override_opt_param_scheduler", False)),
-            # the config's weight decay holds at resume (a mismatch raises without the override)
-            weight_decay=weight_decay,
-        )
+        with startup.stage("checkpoint load", f"resume from {load_dir}"):
+            state = restore_strategy_state(
+                strategy,
+                load_dir,
+                lr_discount_factor=float(resume_cfg.get("lr_discount_factor", 1.0) or 1.0),
+                override_opt_param_scheduler=bool(resume_cfg.get("override_opt_param_scheduler", False)),
+                # the config's weight decay holds at resume (a mismatch raises without the override)
+                weight_decay=weight_decay,
+            )
         num_replicas, _ = data_parallel_info()
         start_global_batch = _resume_global_batch_offset(state, num_replicas)
         clock = setup["clock"]
@@ -824,14 +876,18 @@ def main() -> None:
                 _round_bf16_masters(student, rank, when="after the warm start" + (f" [{sname}]" if sname else ""))
     _maybe_apply_envelope_init(t_cfg, model, int(strategy.step_count), rank, loaded=bool(load_dir))
 
-    train_stream = ChiDataStream(
-        run_cfg,
-        split="train",
-        start_global_batch=start_global_batch,
-        model_config=model_config,
-        toolkit_batches=distill_on,
+    train_stream = (
+        None
+        if on_policy_cfg is not None
+        else ChiDataStream(
+            run_cfg,
+            split="train",
+            start_global_batch=start_global_batch,
+            model_config=model_config,
+            toolkit_batches=distill_on,
+        )
     )
-    if distill is not None:
+    if distill is not None and train_stream is not None:
         train_stream = distill.wrap_stream(train_stream, device)
     from chi.trainers.shared.jsonl import active_sink
     from chi.trainers.toolkit.hooks.vallog import EarlyStopDone
@@ -853,8 +909,11 @@ def main() -> None:
         if sink is not None:
             sink.close()
         return
+    from chi.trainers.toolkit.hooks.first_step import FirstStepNoticeHook
+
+    strategy.register_hook(FirstStepNoticeHook(rank))
     try:
-        strategy.run(train_stream)
+        strategy.run() if train_stream is None else strategy.run(train_stream)
     except EarlyStopDone as stop:
         # the val-log hook: the watched validation metric rose `patience` times in a row; the checkpoints stay on disk
         sink = active_sink()

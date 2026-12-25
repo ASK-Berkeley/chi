@@ -19,12 +19,12 @@ defaults:
   - cluster: example
   - training: default
   - model: 1.5B_list_gated
-  - data/catalog: phase1
-  - data/mixture: phase1
+  - data/catalog: direct_pretrain
+  - data/mixture: direct_pretrain
   - data/stats: commonchemfull_f50_nod3
   - data/element_refs: commonchemfull_nod3
-  - data/embedding_groups: commonchemfull_phase1
-  - supervision: commonchemfull_efs_phase1
+  - data/embedding_groups: commonchemfull
+  - supervision: commonchemfull_efs_direct_pretrain
   - _self_
 
 job:
@@ -47,19 +47,16 @@ model:
   # datasets that sit in no supervision group (relax_v6, the val sets). Everything periodic is pinned to the
   # list group by name too, so an unlisted dataset can never default to all heads.
   head_group_slots: {pbe: [0], rpbe: [0], omega_b97m_v: [0, 1]}
-  head_group_datasets: {omol_relax_v6: [0, 1], omol_val: [0, 1], omol_val_id: [0, 1], omol_val_electrolytes_ood: [0, 1],
+  head_group_datasets: {omol_relax: [0, 1], omol_val: [0, 1], omol_val_id: [0, 1], omol_val_electrolytes_ood: [0, 1],
                         omol_val_metal_ligand_ood: [0, 1], omol_val_uhs_ood: [0, 1], opoly26_val: [0, 1],
                         omc: [0], odac: [0], oc25: [0], oc20_val_ood: [0], oc22_val_ood_pbe: [0]}
   use_transformer_engine: true
   lattice_overflow_check: deferred
   head_down_mult: 0.1
-  # the pre-training routes: the bf16 backbone, and the fused SwiGLU (the backbone MLP activation, on direct-force
-  # and gradient heads alike).
-  routes: {bf16_backbone: true, fused_swiglu: auto}
 
 data:
   canonical_cell: true
-  dataset_embedding_groups: {omol_relax_v6: omega_b97m_v_omol, salex25_pbe: pbe_salex, salex25_extra_pbe: pbe_salex}
+  dataset_embedding_groups: {omol_relax: omega_b97m_v_omol, salex25_pbe: pbe_salex, salex25_extra_pbe: pbe_salex}
   filters: {fmax: {omat_aimd_pbe: 50.0, omat_rattled_pbe: 50.0, omc: 20.0, odac: 20.0}}
   # 20000 atoms / rank in 350-atom packs = 58 packs / rank (for example 32 ranks: 1856 packs per step)
   packing: {max_atoms_per_rank: 20000, max_atoms_per_pack: 350}

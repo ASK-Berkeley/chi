@@ -1,0 +1,528 @@
+# @package supervision
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+#
+#   * energy normalizer `arcsinh_atom`: extensive per-atom arcsinh (sigma sinh(clamp(e_i)) + mu per atom BEFORE the sum;
+#     the summed `arcsinh` is not additive over sub-systems). Stress stays `arcsinh`.
+#   * forces normalizer `arcsinh_norm`: arcsinh of the force LENGTH by the per-dataset sigma_F, direction kept (rotation-equivariant).
+#     Stress stays per-component.
+#   * E / F / S coefficients: pbe 0.5 / 5 / 0.01, rpbe 1 / 2 / 0.01, omega_b97m_v 2 / 4 / 0.01.
+#   * pbe: mad_1p5_pbe + matpes_pbe dropped (zero mixture rate); salex25_pbe + salex25_extra_pbe
+#     added (plain-PBE sAlex25 buckets; stats norm.salex25_pbe, refs element_refs.salex25_pbe); omc / odac
+#     stay in pbe and read their D3-subtracted stores (catalog *_nod3, d3_correction: subtract).
+#   * omega_b97m_v: + omol_relax (low-force OMol25 relaxation frames; omol stats / refs).
+# Pair with data/mixture=direct_pretrain, data/catalog=direct_pretrain (direct pre-training: omol_relax is the omol_relax_v6 store), or with
+# data/mixture=gradft, data/catalog=gradft (the distillation roots: omol_relax is the omol_relax_v7 store),
+# data/stats=commonchemfull_f50_nod3, data/element_refs=commonchemfull_nod3.
+groups:
+- name: omega_b97m_v
+  datasets:
+  - omol_biomolecules
+  - omol_metal_complexes
+  - omol_elytes
+  - omol_main_group
+  - omol_community
+  - omol_reactivity
+  - opoly26_train_fragmented
+  - opoly26_train_reactivity
+  - opoly26_train_unfragmented
+  - opoly26_train_charged
+  - opoly26_train_charged2
+  - opoly26_val
+  - omol_val
+  - omol_val_id
+  - omol_val_electrolytes_ood
+  - omol_val_metal_ligand_ood
+  - omol_val_uhs_ood
+  - omol_relax
+  outputs:
+    energy:
+      task: omega_b97m_v_energy
+      property: energy
+      level: system
+      loss:
+        kind: per_atom_mae
+        coefficient: 2.0
+      metrics:
+      - mae
+      - per_atom_mae
+      normalizer:
+        transform: arcsinh_atom
+        default_dataset: omol_biomolecules
+        stats:
+          omol_biomolecules:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_metal_complexes:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_elytes:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_main_group:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_community:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_reactivity:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          opoly26_train_fragmented:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_reactivity:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_unfragmented:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_charged:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_train_charged2:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          opoly26_val:
+            mean: ${data.stats.norm.opoly26.mu_E}
+            std: ${data.stats.norm.opoly26.sigma_E}
+          omol_val:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_id:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_electrolytes_ood:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_metal_ligand_ood:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_val_uhs_ood:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+          omol_relax:
+            mean: ${data.stats.norm.omol.mu_E}
+            std: ${data.stats.norm.omol.sigma_E}
+      element_refs:
+        default_dataset: omol_biomolecules
+        refs:
+          omol_biomolecules: ${data.element_refs.omol}
+          omol_metal_complexes: ${data.element_refs.omol}
+          omol_elytes: ${data.element_refs.omol}
+          omol_main_group: ${data.element_refs.omol}
+          omol_community: ${data.element_refs.omol}
+          omol_reactivity: ${data.element_refs.omol}
+          opoly26_train_fragmented: ${data.element_refs.opoly26}
+          opoly26_train_reactivity: ${data.element_refs.opoly26}
+          opoly26_train_unfragmented: ${data.element_refs.opoly26}
+          opoly26_train_charged: ${data.element_refs.opoly26}
+          opoly26_train_charged2: ${data.element_refs.opoly26}
+          opoly26_val: ${data.element_refs.opoly26}
+          omol_val: ${data.element_refs.omol}
+          omol_val_id: ${data.element_refs.omol}
+          omol_val_electrolytes_ood: ${data.element_refs.omol}
+          omol_val_metal_ligand_ood: ${data.element_refs.omol}
+          omol_val_uhs_ood: ${data.element_refs.omol}
+          omol_relax: ${data.element_refs.omol}
+    forces:
+      task: omega_b97m_v_forces
+      property: forces
+      level: atom
+      loss:
+        kind: l2_norm
+        coefficient: 4.0
+        reduction: mean
+      metrics:
+      - mae
+      - cosine_similarity
+      - magnitude_error
+      normalizer:
+        transform: arcsinh_norm
+        default_dataset: omol_biomolecules
+        stats:
+          omol_biomolecules:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_metal_complexes:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_elytes:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_main_group:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_community:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_reactivity:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          opoly26_train_fragmented:
+            mean: 0.0
+            std: ${data.stats.norm.opoly26.sigma_F}
+          opoly26_train_reactivity:
+            mean: 0.0
+            std: ${data.stats.norm.opoly26.sigma_F}
+          opoly26_train_unfragmented:
+            mean: 0.0
+            std: ${data.stats.norm.opoly26.sigma_F}
+          opoly26_train_charged:
+            mean: 0.0
+            std: ${data.stats.norm.opoly26.sigma_F}
+          opoly26_train_charged2:
+            mean: 0.0
+            std: ${data.stats.norm.opoly26.sigma_F}
+          opoly26_val:
+            mean: 0.0
+            std: ${data.stats.norm.opoly26.sigma_F}
+          omol_val:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_val_id:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_val_electrolytes_ood:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_val_metal_ligand_ood:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_val_uhs_ood:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+          omol_relax:
+            mean: 0.0
+            std: ${data.stats.norm.omol.sigma_F}
+    stress:
+      task: omega_b97m_v_stress
+      property: stress
+      level: system
+      loss:
+        kind: l2_norm
+        coefficient: 0.01
+      metrics:
+      - mae
+      normalizer:
+        transform: arcsinh
+        default_dataset: omol_biomolecules
+        stats:
+          omol_biomolecules:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_metal_complexes:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_elytes:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_main_group:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_community:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_reactivity:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          opoly26_train_fragmented:
+            mean: ${data.stats.norm.opoly26.mu_S}
+            std: ${data.stats.norm.opoly26.sigma_S}
+          opoly26_train_reactivity:
+            mean: ${data.stats.norm.opoly26.mu_S}
+            std: ${data.stats.norm.opoly26.sigma_S}
+          opoly26_train_unfragmented:
+            mean: ${data.stats.norm.opoly26.mu_S}
+            std: ${data.stats.norm.opoly26.sigma_S}
+          opoly26_train_charged:
+            mean: ${data.stats.norm.opoly26.mu_S}
+            std: ${data.stats.norm.opoly26.sigma_S}
+          opoly26_train_charged2:
+            mean: ${data.stats.norm.opoly26.mu_S}
+            std: ${data.stats.norm.opoly26.sigma_S}
+          opoly26_val:
+            mean: ${data.stats.norm.opoly26.mu_S}
+            std: ${data.stats.norm.opoly26.sigma_S}
+          omol_val:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_val_id:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_val_electrolytes_ood:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_val_metal_ligand_ood:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_val_uhs_ood:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+          omol_relax:
+            mean: ${data.stats.norm.omol.mu_S}
+            std: ${data.stats.norm.omol.sigma_S}
+- name: pbe
+  datasets:
+  - salex25_pbe
+  - salex25_extra_pbe
+  - oc22_pbe
+  - omat_aimd_pbe
+  - omat_rattled_pbe
+  - oc22_val_ood_pbe
+  - omc
+  - odac
+  outputs:
+    energy:
+      task: pbe_energy
+      property: energy
+      level: system
+      loss:
+        kind: per_atom_mae
+        coefficient: 0.5
+      metrics:
+      - mae
+      - per_atom_mae
+      normalizer:
+        transform: arcsinh_atom
+        default_dataset: omat_aimd_pbe
+        stats:
+          oc22_pbe:
+            mean: ${data.stats.norm.oc22_pbe.mu_E}
+            std: ${data.stats.norm.oc22_pbe.sigma_E}
+          omat_aimd_pbe:
+            mean: ${data.stats.norm.omat_pbe.mu_E}
+            std: ${data.stats.norm.omat_pbe.sigma_E}
+          omat_rattled_pbe:
+            mean: ${data.stats.norm.omat_pbe.mu_E}
+            std: ${data.stats.norm.omat_pbe.sigma_E}
+          oc22_val_ood_pbe:
+            mean: ${data.stats.norm.oc22_pbe.mu_E}
+            std: ${data.stats.norm.oc22_pbe.sigma_E}
+          omc:
+            mean: ${data.stats.norm.omc.mu_E}
+            std: ${data.stats.norm.omc.sigma_E}
+          odac:
+            mean: ${data.stats.norm.odac.mu_E}
+            std: ${data.stats.norm.odac.sigma_E}
+          salex25_pbe:
+            mean: ${data.stats.norm.salex25_pbe.mu_E}
+            std: ${data.stats.norm.salex25_pbe.sigma_E}
+          salex25_extra_pbe:
+            mean: ${data.stats.norm.salex25_pbe.mu_E}
+            std: ${data.stats.norm.salex25_pbe.sigma_E}
+      element_refs:
+        default_dataset: omat_aimd_pbe
+        refs:
+          oc22_pbe: ${data.element_refs.oc22_pbe}
+          omat_aimd_pbe: ${data.element_refs.omat_pbe}
+          omat_rattled_pbe: ${data.element_refs.omat_pbe}
+          oc22_val_ood_pbe: ${data.element_refs.oc22_pbe}
+          omc: ${data.element_refs.omc}
+          odac: ${data.element_refs.odac}
+          salex25_pbe: ${data.element_refs.salex25_pbe}
+          salex25_extra_pbe: ${data.element_refs.salex25_pbe}
+    forces:
+      task: pbe_forces
+      property: forces
+      level: atom
+      loss:
+        kind: l2_norm
+        coefficient: 5.0
+        reduction: mean
+      metrics:
+      - mae
+      - cosine_similarity
+      - magnitude_error
+      normalizer:
+        transform: arcsinh_norm
+        default_dataset: omat_aimd_pbe
+        stats:
+          oc22_pbe:
+            mean: 0.0
+            std: ${data.stats.norm.oc22_pbe.sigma_F}
+          omat_aimd_pbe:
+            mean: 0.0
+            std: ${data.stats.norm.omat_pbe.sigma_F}
+          omat_rattled_pbe:
+            mean: 0.0
+            std: ${data.stats.norm.omat_pbe.sigma_F}
+          oc22_val_ood_pbe:
+            mean: 0.0
+            std: ${data.stats.norm.oc22_pbe.sigma_F}
+          omc:
+            mean: 0.0
+            std: ${data.stats.norm.omc.sigma_F}
+          odac:
+            mean: 0.0
+            std: ${data.stats.norm.odac.sigma_F}
+          salex25_pbe:
+            mean: 0.0
+            std: ${data.stats.norm.salex25_pbe.sigma_F}
+          salex25_extra_pbe:
+            mean: 0.0
+            std: ${data.stats.norm.salex25_pbe.sigma_F}
+    stress:
+      task: pbe_stress
+      property: stress
+      level: system
+      loss:
+        kind: l2_norm
+        coefficient: 0.01
+      metrics:
+      - mae
+      normalizer:
+        transform: arcsinh
+        default_dataset: omat_aimd_pbe
+        stats:
+          oc22_pbe:
+            mean: ${data.stats.norm.oc22_pbe.mu_S}
+            std: ${data.stats.norm.oc22_pbe.sigma_S}
+          omat_aimd_pbe:
+            mean: ${data.stats.norm.omat_pbe.mu_S}
+            std: ${data.stats.norm.omat_pbe.sigma_S}
+          omat_rattled_pbe:
+            mean: ${data.stats.norm.omat_pbe.mu_S}
+            std: ${data.stats.norm.omat_pbe.sigma_S}
+          oc22_val_ood_pbe:
+            mean: ${data.stats.norm.oc22_pbe.mu_S}
+            std: ${data.stats.norm.oc22_pbe.sigma_S}
+          omc:
+            mean: ${data.stats.norm.omc.mu_S}
+            std: ${data.stats.norm.omc.sigma_S}
+          odac:
+            mean: ${data.stats.norm.odac.mu_S}
+            std: ${data.stats.norm.odac.sigma_S}
+          salex25_pbe:
+            mean: ${data.stats.norm.salex25_pbe.mu_S}
+            std: ${data.stats.norm.salex25_pbe.sigma_S}
+          salex25_extra_pbe:
+            mean: ${data.stats.norm.salex25_pbe.mu_S}
+            std: ${data.stats.norm.salex25_pbe.sigma_S}
+- name: rpbe
+  datasets:
+  - oc20_id
+  - oc20_md
+  - oc20_multi_adsorbate
+  - oc20_rattled
+  - oc20_slabs
+  - oc20_val_ood
+  - oc25
+  outputs:
+    energy:
+      task: rpbe_energy
+      property: energy
+      level: system
+      loss:
+        kind: per_atom_mae
+        coefficient: 1.0
+      metrics:
+      - mae
+      - per_atom_mae
+      normalizer:
+        transform: arcsinh_atom
+        default_dataset: oc20_id
+        stats:
+          oc20_id:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_md:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_multi_adsorbate:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_rattled:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_slabs:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc20_val_ood:
+            mean: ${data.stats.norm.oc20.mu_E}
+            std: ${data.stats.norm.oc20.sigma_E}
+          oc25:
+            mean: ${data.stats.norm.oc25.mu_E}
+            std: ${data.stats.norm.oc25.sigma_E}
+      element_refs:
+        default_dataset: oc20_id
+        refs:
+          oc20_id: ${data.element_refs.oc20}
+          oc20_md: ${data.element_refs.oc20}
+          oc20_multi_adsorbate: ${data.element_refs.oc20}
+          oc20_rattled: ${data.element_refs.oc20}
+          oc20_slabs: ${data.element_refs.oc20}
+          oc20_val_ood: ${data.element_refs.oc20}
+          oc25: ${data.element_refs.oc25}
+    forces:
+      task: rpbe_forces
+      property: forces
+      level: atom
+      loss:
+        kind: l2_norm
+        coefficient: 2.0
+        reduction: mean
+      metrics:
+      - mae
+      - cosine_similarity
+      - magnitude_error
+      normalizer:
+        transform: arcsinh_norm
+        default_dataset: oc20_id
+        stats:
+          oc20_id:
+            mean: 0.0
+            std: ${data.stats.norm.oc20.sigma_F}
+          oc20_md:
+            mean: 0.0
+            std: ${data.stats.norm.oc20.sigma_F}
+          oc20_multi_adsorbate:
+            mean: 0.0
+            std: ${data.stats.norm.oc20.sigma_F}
+          oc20_rattled:
+            mean: 0.0
+            std: ${data.stats.norm.oc20.sigma_F}
+          oc20_slabs:
+            mean: 0.0
+            std: ${data.stats.norm.oc20.sigma_F}
+          oc20_val_ood:
+            mean: 0.0
+            std: ${data.stats.norm.oc20.sigma_F}
+          oc25:
+            mean: 0.0
+            std: ${data.stats.norm.oc25.sigma_F}
+    stress:
+      task: rpbe_stress
+      property: stress
+      level: system
+      loss:
+        kind: l2_norm
+        coefficient: 0.01
+      metrics:
+      - mae
+      normalizer:
+        transform: arcsinh
+        default_dataset: oc20_id
+        stats:
+          oc20_id:
+            mean: ${data.stats.norm.oc20.mu_S}
+            std: ${data.stats.norm.oc20.sigma_S}
+          oc20_md:
+            mean: ${data.stats.norm.oc20.mu_S}
+            std: ${data.stats.norm.oc20.sigma_S}
+          oc20_multi_adsorbate:
+            mean: ${data.stats.norm.oc20.mu_S}
+            std: ${data.stats.norm.oc20.sigma_S}
+          oc20_rattled:
+            mean: ${data.stats.norm.oc20.mu_S}
+            std: ${data.stats.norm.oc20.sigma_S}
+          oc20_slabs:
+            mean: ${data.stats.norm.oc20.mu_S}
+            std: ${data.stats.norm.oc20.sigma_S}
+          oc20_val_ood:
+            mean: ${data.stats.norm.oc20.mu_S}
+            std: ${data.stats.norm.oc20.sigma_S}
+          oc25:
+            mean: ${data.stats.norm.oc25.mu_S}
+            std: ${data.stats.norm.oc25.sigma_S}

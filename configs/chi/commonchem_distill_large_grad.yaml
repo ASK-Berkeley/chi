@@ -1,19 +1,19 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# Distillation phase 2 (toolkit trainer): the 500M model of commonchem_distill_large switched from direct to
-# gradient heads and distilled from the gradient teacher. Everything else is the phase-1 config
+# Gradient distillation (toolkit trainer): the 500M model of commonchem_distill_large switched from direct to
+# gradient heads and distilled from the gradient teacher. Everything else is the direct distillation config
 # (data mixture, coefficients incl. the distill coefficient and the hidden MSE through distill_proj, schedule shape,
 # batch, EMA, precision); the differences are exactly what the switch forces:
-#   direct_forces true -> false; supervision phase1_v7 -> commonchemfull_efs_grad (same slots / datasets / E,F,S coefs,
-#   no forces / stress normalizers); teacher -> the gradient (conservative) model's exported checkpoint; the gradient step runs through the compiled chain-rule split (enabled below);
+#   direct_forces true -> false; supervision commonchemfull_efs_direct_pretrain -> commonchemfull_efs_grad (same slots / datasets / E,F,S coefs,
+#   no forces / stress normalizers); teacher -> the gradient (conservative) model's exported checkpoint; the gradient step runs through the compiled chain-rule split (the gradient-head default);
 #   the toolkit trainer (chi.trainers.toolkit.main) instead of the multi-process trainer.
-#   Weights: phase 1's student as a gradient twin (optimizer / EMA restart; its distill_proj carried):
-#   1. phase 1 -> native: scripts/export_mcore_checkpoint.py (Megatron-Core run) or
-#      scripts/export_checkpoint.py --ckpt <phase1 run> --out <p1> (toolkit run);
-#   2. direct -> gradient: python scripts/distill_phase2_convert.py --out <p2> --verify large=<p1 large native>;
+#   Weights: the direct-distilled student as a gradient twin (optimizer / EMA restart; its distill_proj carried):
+#   1. direct distillation run -> native: scripts/export_mcore_checkpoint.py (Megatron-Core run) or
+#      scripts/export_checkpoint.py --ckpt <direct distillation run> --out <direct> (toolkit run);
+#   2. direct -> gradient: python scripts/distill_direct_to_gradient.py --out <gradient> --verify large=<direct large native>;
 #   3. uv run torchrun ... -m chi.trainers.toolkit.main -c configs/chi/commonchem_distill_large_grad.yaml \
-#          training.hooks.init_from_checkpoint=<p2>/large/model.safetensors
+#          training.hooks.init_from_checkpoint=<gradient>/large/model.safetensors
 defaults:
   - commonchem_distill_large
   - override /supervision: commonchemfull_efs_grad
@@ -27,15 +27,10 @@ data:
 
 model:
   direct_forces: false
-  routes:
-    fused_swiglu: auto
-    fused_norms: auto
-    compiled_force_vjp: true   # the compiled chain-rule split, with the hidden-loss cotangent
-    # force_vjp_cuda_graph stays at its default (on)
 
 # Optimizer / schedule: 1e-4 peak, 1000-step linear warmup from 0, cosine to 1e-6, wd 0.01, clip 1.0, the
 # geometry-envelope LR group frozen (peak_lr 1e-12), the same grad-spike skipper, eval every 2000. The sample-based
-# phase-1 schedule keys are nulled (the toolkit schedule is iteration-based).
+# direct distillation schedule keys are nulled (the toolkit schedule is iteration-based).
 training:
   schedule:
     train_samples: null
@@ -71,6 +66,5 @@ training:
     distill:
       teacher_path: ./teacher_export
       coef: 10   # overridable on the command line via training.hooks.distill.coef
-      teacher_dataset_map: {omol_relax_v7: omol_relax_v7}   # identity map (an empty {} would merge with the base map)
       teacher_prefetch: false        # run the teacher one step ahead on a side CUDA stream (both trainers)
       wandb_student_runs: false      # multi-process trainer only: one wandb run per student

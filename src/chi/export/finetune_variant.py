@@ -78,7 +78,10 @@ class ExportWeightsError(ValueError):
 
 __all__ = [
     "ExportReport",
+    "FullFinetuneReport",
     "MergedReport",
+    "export_full_finetune",
+    "is_full_finetune",
     "export_lora_merged",
     "export_lora_onto_release",
     "stack_adapters",
@@ -139,7 +142,23 @@ def lora_settings(adapter: Mapping[str, Any], base_checkpoint: str | None = None
         base_checkpoint=str(base_checkpoint or adapter["base_checkpoint"]),
         lora=None if adapter.get("lora") is None else LoRAConfig.from_cfg(dict(adapter["lora"])),
         freeze_backbone=bool(adapter.get("freeze_backbone", True)),
+        into=adapter.get("into"),
     )
+
+
+def is_full_finetune(adapter: Mapping[str, Any]) -> bool:
+    """A full fine-tune's record: the backbone trained (``freeze_backbone: false``)."""
+    return not bool(adapter.get("freeze_backbone", True))
+
+
+def _refuse_full(adapter: Mapping[str, Any], form: str) -> None:
+    """The variant forms ride the base's backbone: a full fine-tune moved it, so only the standalone file serves what it trained."""
+    if is_full_finetune(adapter):
+        raise ValueError(
+            f"the run is a full fine-tune (training.finetune.freeze_backbone=false): {form} adds a variant on the base's backbone, which "
+            "the run trained. Export it without a mode flag: scripts/export_finetune_variant.py --adapter <iter dir> --out <file> "
+            "--name <name> writes the standalone file (export_full_finetune)."
+        )
 
 
 def _need_lora(adapter: Mapping[str, Any], form: str) -> None:
@@ -308,6 +327,17 @@ def own_identity(
     return ident
 
 
+def _recorded_release_id(adapter: Mapping[str, Any]) -> str | None:
+    """The model_id of the release the run's base was cut from (``training.finetune.base.release``, recorded by the trainer), or
+    None: a 1-slot cut carries no release identity, so the size of the fine-tune's id comes from here."""
+    path = adapter.get("base_release")
+    return (
+        ChiModel.from_checkpoint(str(path), device="cpu").config.model_id
+        if path and os.path.exists(str(path))
+        else None
+    )
+
+
 def _provenance(trained: Any, base_model_id: str | None, base_file: str) -> str:
     """The variant's ``trained`` text with the base release it is a fine-tune of (id + file sha256)."""
     note = f"fine-tune of {base_model_id} (sha256 {file_sha256(base_file)})"
@@ -352,6 +382,7 @@ def export_finetune_variant(
     (``weights="ema"``, the default; ``"raw"`` the optimizer's last weights) they are restored from the base and the drift is logged. The file gets
     its OWN identity (:func:`own_identity` from ``name`` / ``version`` / ``size``); the base's id + file sha256 go into the variant's
     ``trained`` text and the export lines. The serving record is the base file's. The file is reloaded and checked before returning."""
+    _refuse_full(read_adapter_checkpoint(adapter_dir)["adapter_only"], "the variant export")
     train_model, state = rebuild_train_model(adapter_dir, base_checkpoint=base_checkpoint, weights=weights)
     ema = bool(state.get("_ema"))
     adapter = state["adapter_only"]
@@ -456,7 +487,9 @@ def export_finetune_variant(
     variants[variant] = spec_v
     table.update(new_presets)
     record.update(format_version=2, variants=variants, presets=table)
-    ident = own_identity(record, base_rec.get("model_id"), name=name, version=version, size=size)
+    ident = own_identity(
+        record, base_rec.get("model_id") or _recorded_release_id(adapter), name=name, version=version, size=size
+    )
     record.update(ident)
     network = train_model.potential
     plain = plain_network_state(network)
@@ -558,12 +591,19 @@ def export_lora_merged(
     ``version`` give ``model_id = <name>-<version>-<size>-<cons|direct>``; ``size`` defaults to the size field of the base release's
     ``model_id`` (the ``preset_like`` release, else the run's carried record, else the base file). The base's identity goes to the
     export lines only."""
+    if is_full_finetune(read_adapter_checkpoint(adapter_dir)["adapter_only"]):
+        return export_full_finetune(adapter_dir, out_path, base_checkpoint=base_checkpoint, weights=weights, name=name,
+                                    version=version, size=size, preset=preset, preset_like=preset_like, theory=theory)  # fmt: skip
     train_model, state = rebuild_train_model(adapter_dir, base_checkpoint=base_checkpoint, weights=weights)
     ema = bool(state.get("_ema"))
     adapter = state["adapter_only"]
     _need_lora(adapter, "--merged")
     base_path = str(base_checkpoint or adapter["base_checkpoint"])
     base = ChiModel.from_checkpoint(base_path, device="cpu")
+    base_rec = base.config.model_dump()
+    new_slots = [s for s in slot_names(state["chi_config"]) if s not in set(slot_names(base_rec))]
+    if len(new_slots) > 1:
+        raise ValueError(f"the run adds {len(new_slots)} head slots {new_slots}: a merged file serves one preset")
     base_state = {k: v.detach().cpu() for k, v in base.potential.state_dict().items()}
     record = copy.deepcopy(dict(state["chi_config"]))
     # the merged file is format 1: a carried preset table would serve LoRA presets from an EMPTY adapter store, and its base presets
@@ -580,12 +620,19 @@ def export_lora_merged(
         else:
             like_rec = state["chi_config"]
             like = carried.get(preset_like) if preset_like else None
-        if like is None:
+        if (
+            new_slots
+        ):  # a new level of theory: the preset serves the new slot (domain / charge_spin from preset_like if given)
+            spec_p = _new_slot_preset(
+                state["chi_config"], new_slots[0], set(dataset_names(base_rec)), like, theory, None
+            )
+        elif like is None:
             raise ValueError(
                 f"preset={preset!r} needs preset_like: a preset of the run's record ({sorted(carried)}) or (release file, name)"
             )
-        spec_p = {k: copy.deepcopy(v) for k, v in like.items() if k not in ("route", "variant")}
-        spec_p.update(variant=None, theory=theory or like.get("theory", ""))
+        else:
+            spec_p = {k: copy.deepcopy(v) for k, v in like.items() if k not in ("route", "variant")}
+            spec_p.update(variant=None, theory=theory or like.get("theory", ""))
         missing = sorted(set(spec_p.get("datasets") or []) - set(record.get("dataset_list") or []))
         if spec_p.get("slot") not in slot_names(record) or missing:
             raise ValueError(
@@ -713,6 +760,117 @@ class ReleaseExportReport:
     lines: list[str] = field(default_factory=list)
 
 
+def _new_slot_preset(
+    record: Mapping[str, Any],
+    slot: str,
+    base_ds: set[str],
+    like: Mapping[str, Any] | None,
+    theory: str | None,
+    variant: str | None,
+) -> dict[str, Any]:
+    """The preset serving a NEW slot of ``record``: its datasets new over the base (one embedding group), ``domain`` / ``charge_spin``
+    from ``like`` (the cut preset) when given; ``theory`` is required (the new level of theory has no preset to copy it from)."""
+    ds = sorted(set(_slot_datasets(record, slot)) - set(base_ds))
+    groups = sorted({_group_of(record, d) for d in ds})
+    if not ds or len(groups) != 1:
+        raise ValueError(
+            f"the new slot {slot!r}: datasets {ds} must be new datasets in ONE embedding group (got {groups})"
+        )
+    if not theory:
+        raise ValueError(
+            f"the run adds the head slot {slot!r} (a new level of theory): its preset needs theory= (--theory)"
+        )
+    like = like or {}
+    return {"slot": slot, "datasets": ds, "embedding_group": groups[0], "domain": like.get("domain", "periodic"),
+            "charge_spin": bool(like.get("charge_spin", False)), "dispersion": "none", "theory": theory, "variant": variant}  # fmt: skip
+
+
+def _grow_release(
+    rec: Mapping[str, Any],
+    rel_sd: Mapping[str, torch.Tensor],
+    release_cfg: Any,
+    run_rec: Mapping[str, Any],
+    plain: Mapping[str, torch.Tensor],
+    slot: str,
+) -> tuple[dict[str, Any], dict[str, torch.Tensor], dict[str, Any]]:
+    """The release grown by the run's new head slot: ``(record, network state, index maps)``. The record is the release's with the slot
+    spec appended to its stack, the slot's new datasets added to the dataset list (their embedding groups, head-group selections); the
+    state is the release's moved by name into the grown construction (:func:`transfer_base_state`), then the new slot's rows of every
+    slot-stacked tensor, its per-dataset table rows of the slot's datasets and the new embedding-group rows copied from the run."""
+    from chi.export.release_slot import SLOT_DATASET_TABLES, SLOT_STACK, SLOT_VECTORS
+
+    rec2 = copy.deepcopy(dict(rec))
+    if len(rec2.get("heads") or {}) != 1 or len(run_rec.get("heads") or {}) != 1:
+        raise ValueError("one stacked head group is supported (the release and the run)")
+    ((stack_name, stack),) = rec2["heads"].items()
+    ((_, run_stack),) = run_rec["heads"].items()
+    run_tasks = [sl["energy_task"] for sl in run_stack["slots"]]
+    k_run = run_tasks.index(f"{slot}_energy")
+    spec = copy.deepcopy(run_stack["slots"][k_run])
+    new_ds = sorted(set(spec.get("datasets") or []) - set(rec2["dataset_list"]))
+    if not new_ds or sorted(spec.get("datasets") or []) != new_ds:
+        raise ValueError(
+            f"the new slot {slot!r} must own only new datasets (it has {spec.get('datasets')}, the release {len(rec2['dataset_list'])})"
+        )
+    stack["slots"] = [*stack["slots"], spec]
+    rec2["dataset_list"] = [*rec2["dataset_list"], *new_ds]
+    run_groups = dict(run_rec.get("dataset_embedding_groups") or {})
+    if rec2.get("dataset_embedding_groups") is not None:
+        rec2["dataset_embedding_groups"] = {
+            **rec2["dataset_embedding_groups"],
+            **{d: run_groups.get(d, d) for d in new_ds},
+        }
+    if rec2.get("head_group_datasets") is not None and run_rec.get("head_group_datasets") is not None:
+        rec2["head_group_datasets"] = {**rec2["head_group_datasets"],
+                                       **{d: v for d, v in run_rec["head_group_datasets"].items() if d in new_ds}}  # fmt: skip
+    if "num_datasets_for_embedding" in rec2:
+        rec2["num_datasets_for_embedding"] = len(rec2["dataset_list"])
+    for key in _RELEASE_KEYS:
+        rec2.pop(key, None)  # the serving metadata is put back by the caller (the grown namespace validates it)
+    cfg2 = ChiConfig(**rec2)
+    direct = _direct_forces(rec2)
+    network = build_training_potential(cfg2, training_runtime(direct_forces=direct, use_compile=False), device="cpu")
+    transfer_base_state(network, dict(rel_sd), release_cfg, cfg2)
+    state = plain_network_state(network)
+    k_new = len(stack["slots"]) - 1
+    ds_new, ds_run = sorted(set(rec2["dataset_list"])), sorted(set(run_rec["dataset_list"]))
+    g_new = sorted({(rec2.get("dataset_embedding_groups") or {}).get(d, d) for d in ds_new})
+    g_run = sorted({run_groups.get(d, d) for d in ds_run})
+    new_groups = sorted({run_groups.get(d, d) for d in new_ds})
+    with torch.no_grad():
+        for key, t in state.items():
+            leaf = key.rsplit(".", 1)[-1]
+            src = plain.get(key)
+            if src is None:
+                continue
+            if key.startswith("heads.") and leaf in SLOT_STACK + SLOT_VECTORS:
+                t[k_new] = src[k_run].to(t.dtype)
+            elif key.startswith("heads.") and leaf in SLOT_DATASET_TABLES:
+                for d in spec.get("datasets") or []:
+                    t[k_new, ds_new.index(d)] = src[k_run, ds_run.index(d)].to(t.dtype)
+            elif key.endswith("dataset_embedding.weight"):
+                for g in new_groups:
+                    t[g_new.index(g)] = src[g_run.index(g)].to(t.dtype)
+    maps = {"k_new": k_new, "old_ds_rows": [ds_new.index(d) for d in sorted(set(rec["dataset_list"]))],
+            "old_group_rows": [g_new.index(g) for g in sorted({(rec.get('dataset_embedding_groups') or {}).get(d, d) for d in set(rec['dataset_list'])})],
+            "new_datasets": new_ds, "new_groups": new_groups}  # fmt: skip
+    return rec2, state, maps
+
+
+def _release_part(key: str, t: torch.Tensor, maps: Mapping[str, Any]) -> torch.Tensor:
+    """The release's part of a tensor of the grown file (the old slots' rows, the old datasets' columns, the old groups' rows)."""
+    from chi.export.release_slot import SLOT_DATASET_TABLES, SLOT_STACK, SLOT_VECTORS
+
+    leaf = key.rsplit(".", 1)[-1]
+    if key.startswith("heads.") and leaf in SLOT_STACK + SLOT_VECTORS:
+        return t[: maps["k_new"]]
+    if key.startswith("heads.") and leaf in SLOT_DATASET_TABLES:
+        return t[: maps["k_new"]].index_select(1, torch.tensor(maps["old_ds_rows"]))
+    if key.endswith("dataset_embedding.weight"):
+        return t.index_select(0, torch.tensor(maps["old_group_rows"]))
+    return t
+
+
 def export_lora_onto_release(
     adapter_dir: str | os.PathLike,
     release_file: str,
@@ -739,13 +897,20 @@ def export_lora_onto_release(
     from chi.export.release_slot import cut_slot
     from chi.export.serving_metadata import carry_serving_metadata
 
+    _refuse_full(read_adapter_checkpoint(adapter_dir)["adapter_only"], "--onto-release")
     train_model, state = rebuild_train_model(adapter_dir, weights=weights)
     ema = bool(state.get("_ema"))
     adapter = state["adapter_only"]
     _need_lora(adapter, "--onto-release")
     cut_path = str(adapter["base_checkpoint"])
-    cut_state, _, info = cut_slot(release_file, cut_preset)
     cut = ChiModel.from_checkpoint(cut_path, device="cpu")
+    cut_rec = cut.config.model_dump()
+    new_slots = [s for s in slot_names(state["chi_config"]) if s not in set(slot_names(cut_rec))]
+    if len(new_slots) > 1:
+        raise ValueError(
+            f"the run adds {len(new_slots)} head slots {new_slots}: one variant owns at most one new slot"
+        )
+    cut_state, _, info = cut_slot(release_file, cut_preset)
     cut_sd = {k: v.detach().cpu() for k, v in cut.potential.state_dict().items()}
     bad = sorted(
         k
@@ -790,6 +955,12 @@ def export_lora_onto_release(
     # the release's own serving metadata, through the by-name carry rules (nothing is dropped: the namespace is the release's)
     carried = carry_serving_metadata(rec, release.config, saved_variants=set(variants), strict=True, log=logger.info)
     src = table[info["preset"]]
+    if new_slots:  # a new level of theory: the release grown by the run's new slot, an OWNING variant and its preset
+        return _onto_release_new_slot(
+            release, rec, rel_sd, variants, table, carried, state, plain, adapters, spec, how, new_slots[0], cut_rec, src,
+            out_path=out_path, release_file=release_file, variant=variant, preset=preset, theory=theory, trained=trained,
+            eval=eval, name=name, version=version, size=size, ema=ema, cut_preset=info["preset"],
+        )  # fmt: skip
     base_spec = {k: copy.deepcopy(v) for k, v in src.items() if k not in ("route", "variant")}
     new_variant = {"lora": spec, "slot": info["slot"], "datasets": [], "embedding_group": None, "sha256": None,
                    "trained": _provenance(trained, rec.get("model_id"), release_file), "eval": eval, "owns_slot": False}  # fmt: skip
@@ -831,5 +1002,259 @@ def export_lora_onto_release(
     for line in lines:
         logger.info(line)
     return ReleaseExportReport(path=str(out_path), variant=variant, preset=preset, slot=info["slot"], cut_preset=info["preset"],
+                               combined=how, model_id=ident["model_id"], base_model_id=rec.get("model_id"),
+                               adapters=len(adapters) // 2, ema=ema, lines=lines)  # fmt: skip
+
+
+# ------------------------------------------------------------------------------------------------ full fine-tune: a standalone file
+@dataclass
+class FullFinetuneReport:
+    """What :func:`export_full_finetune` wrote."""
+
+    path: str
+    preset: str
+    slot: str
+    base_checkpoint: str
+    model_id: str
+    base_model_id: str | None
+    ema: bool
+    masked_rows: int  # head-stack tensors whose other-slot rows are the base's (checked)
+    lines: list[str] = field(default_factory=list)
+
+
+def _masked_slot_rows(
+    plain: dict[str, torch.Tensor], base_state: Mapping[str, torch.Tensor], rows: list[int], *, restore: bool
+) -> tuple[int, dict[str, float]]:
+    """The base slots' rows ``rows`` of every slot-stacked head tensor (the rows a full fine-tune masks): ``(tensors compared,
+    {key: max |diff|} of the differing ones)``; with ``restore`` the base rows are written back (the EMA shadow's rounding drift)."""
+    diffs: dict[str, float] = {}
+    n = 0
+    if not rows:
+        return 0, diffs
+    idx = torch.tensor(rows)
+    for k, v in plain.items():
+        b = base_state.get(k)
+        if b is None or k.rsplit(".", 1)[-1] not in _SLOT_STACK or not k.startswith("heads.") or v.ndim == 0:
+            continue
+        if tuple(v.shape[1:]) != tuple(b.shape[1:]) or b.shape[0] <= max(rows):
+            continue
+        n += 1
+        got, want = v.index_select(0, idx), b.index_select(0, idx).to(v.dtype)
+        if not torch.equal(got, want):
+            diffs[k] = float((got.double() - want.double()).abs().max())
+            if restore:
+                v[idx] = want
+    return n, diffs
+
+
+def export_full_finetune(
+    adapter_dir: str | os.PathLike,
+    out_path: str | os.PathLike,
+    *,
+    name: str,
+    version: int = 0,
+    size: str | None = None,
+    preset: str | None = None,
+    preset_like: str | tuple[str, str] | None = None,
+    theory: str | None = None,
+    domain: str | None = None,
+    charge_spin: bool | None = None,
+    base_checkpoint: str | None = None,
+    weights: str = "ema",
+) -> FullFinetuneReport:
+    """Write a FULL fine-tune (``training.finetune.freeze_backbone: false``) as ONE standalone native file serving ONE preset.
+
+    The file holds the run's whole network (backbone, norms, embedding and head rows as trained; nothing is folded: a full fine-tune
+    trains no adapter) under the run's construction, its own identity (:func:`own_identity`), and one plain preset. It claims nothing
+    else of the base release: every other preset, variant and isolated-atom table is dropped (their outputs moved with the backbone).
+
+    The preset (the defaults come from the run's ``training.finetune.base.release`` / ``base.preset``, which
+    ``scripts/cut_release_slot.py`` writes into the generated root):
+
+    * a fine-tune of an existing slot (``new_slot.into``, same level of theory): a copy of the release preset the base was cut for
+      (``preset_like``: ``(release file, preset)`` or ``"<release file>:<preset>"``; default the run's base record), named ``preset``
+      (default: that preset's name);
+    * a NEW slot (a new level of theory): the new slot over its datasets (one embedding group), named ``preset`` (default: the slot's
+      name), ``theory`` required; ``domain`` / ``charge_spin`` default to the cut preset's.
+
+    The preset's ``theory`` records the source: ``"<theory>; full fine-tune of <base release id> (sha256 <base file>)"``. The other base
+    slots' head rows (masked in the run) must be the base's bitwise: on the raw weights a difference refuses, on the EMA shadow they are
+    restored from the base and the drift is logged. A base carrying LoRA variants is refused (the run refuses it too). The file is
+    reloaded and checked: its state is exactly the exported state."""
+    from chi.finetune.finetune import refuse_lora_variant_base, slot_index
+
+    if weights not in WEIGHTS:
+        raise ExportWeightsError(f"weights={weights!r}: one of {WEIGHTS}")
+    probe = read_adapter_checkpoint(adapter_dir)["adapter_only"]
+    if not is_full_finetune(probe):
+        raise ValueError(
+            f"{adapter_dir}: not a full fine-tune (the backbone was frozen): export it with export_finetune_variant"
+        )
+    base_path = str(base_checkpoint or probe["base_checkpoint"])
+    base = ChiModel.from_checkpoint(base_path, device="cpu")
+    refuse_lora_variant_base(base_path, base.config)  # before the rebuild: a release base is not a cut
+    train_model, state = rebuild_train_model(adapter_dir, base_checkpoint=base_checkpoint, weights=weights)
+    ema = bool(state.get("_ema"))
+    adapter = state["adapter_only"]
+    base_rec = base.config.model_dump()
+    base_state = {k: v.detach().cpu() for k, v in base.potential.state_dict().items()}
+    record = copy.deepcopy(dict(state["chi_config"]))
+    for k in _RELEASE_KEYS:
+        record.pop(k, None)
+    if isinstance(preset_like, str) and ":" in preset_like and preset_like.split(":", 1)[0].endswith(".safetensors"):
+        preset_like = tuple(preset_like.split(":", 1))  # type: ignore[assignment]
+    if preset_like is None and adapter.get("base_release") and adapter.get("base_preset"):
+        preset_like = (str(adapter["base_release"]), str(adapter["base_preset"]))
+    like, like_rec = None, {}
+    if isinstance(preset_like, tuple):
+        like_rec = ChiModel.from_checkpoint(preset_like[0], device="cpu").config.model_dump()
+        like = (like_rec.get("presets") or {}).get(preset_like[1])
+        if like is None:
+            raise ValueError(
+                f"preset_like {preset_like}: no preset {preset_like[1]!r} ({sorted(like_rec.get('presets') or {})})"
+            )
+    elif preset_like is not None:
+        raise ValueError(
+            f"preset_like={preset_like!r}: give (release file, preset) or '<release file>.safetensors:<preset>'"
+        )
+    base_slots = slot_names(base_rec)
+    new_slots = [s for s in slot_names(record) if s not in set(base_slots)]
+    into = adapter.get("into")
+    chosen: list[str] = []
+    if not new_slots:  # same level of theory: the slot the run trained is a base slot
+        if like is None:
+            raise ValueError(
+                "a full fine-tune of an existing slot serves a copy of the release preset its base was cut for: give preset_like "
+                "(--preset-like <release file>:<preset>; the generated root records it as training.finetune.base.release / .preset)"
+            )
+        slot = str(into or like["slot"])
+        if like.get("slot") != slot:
+            raise ValueError(f"preset_like slot {like.get('slot')!r} is not the slot the run trained ({slot!r})")
+        spec_p = {k: copy.deepcopy(v) for k, v in like.items() if k not in ("route", "variant")}
+        spec_p["variant"] = None
+        pname = preset or str(preset_like[1])  # type: ignore[index]
+        theory_text = theory or like.get("theory", "")
+        rows = [i for i in range(len(base_slots)) if i != slot_index(base.config, slot)]
+    elif len(new_slots) == 1:  # a new level of theory: the new slot
+        slot = new_slots[0]
+        ds = sorted(set(_slot_datasets(record, slot)) - set(dataset_names(base_rec)))
+        groups = sorted({_group_of(record, d) for d in ds})
+        if not ds or len(groups) != 1:
+            raise ValueError(
+                f"the new slot {slot!r}: datasets {ds} must be new datasets in ONE embedding group (got {groups})"
+            )
+        if not theory:
+            raise ValueError(
+                f"a full fine-tune at a new level of theory (slot {slot!r}): theory= is required (--theory)"
+            )
+        dom = domain or (like or {}).get("domain") or "periodic"
+        cs = bool((like or {}).get("charge_spin", False) if charge_spin is None else charge_spin)
+        spec_p = {"slot": slot, "datasets": ds, "embedding_group": groups[0], "domain": dom, "charge_spin": cs,
+                  "dispersion": "none", "variant": None}  # fmt: skip
+        pname = preset or slot
+        theory_text = theory
+        rows = list(range(len(base_slots)))
+        chosen.append(f"domain {dom!r}, charge_spin {cs}")
+    else:
+        raise ValueError(f"the run adds {len(new_slots)} head slots {new_slots}: a full fine-tune serves one slot")
+    missing = sorted(set(spec_p.get("datasets") or []) - set(record.get("dataset_list") or []))
+    if spec_p.get("slot") not in slot_names(record) or missing:
+        raise ValueError(
+            f"preset {pname!r}: slot {spec_p.get('slot')!r} / datasets {missing} are not served by the run's network"
+        )
+    base_ident = next((r.get("model_id") for r in (like_rec, base_rec) if r and r.get("model_id")), None)
+    spec_p["theory"] = f"{theory_text}; full fine-tune of {base_ident or base_path} (sha256 {file_sha256(base_path)})"
+    record.update(format_version=2, presets={pname: spec_p})
+    ident = own_identity(record, base_ident, name=name, version=version, size=size)
+    record.update(ident)
+    plain = plain_network_state(train_model.potential)
+    n_masked, drift = _masked_slot_rows(plain, base_state, rows, restore=ema)
+    if drift and not ema:
+        worst = sorted(drift.items(), key=lambda kv: -kv[1])[:4]
+        raise ValueError(f"the run changed the masked base slots' head rows ({len(drift)} tensors, worst {worst})")
+    serving = base.serving.model_copy(update={"preset": pname})
+    out = ChiModel(ChiConfig(**record), serving=serving, device="cpu")
+    out.potential.load_state_dict(plain, strict=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    out.save_checkpoint(out_path)
+    back = ChiModel.from_checkpoint(str(out_path), device="cpu")
+    if back.serving != serving:
+        raise RuntimeError(f"{out_path}: the serving record {back.serving} is not the one written {serving}")
+    got = back.potential.state_dict()
+    bad = [k for k, v in plain.items() if not torch.equal(got[k].cpu(), v)]
+    if bad:
+        raise RuntimeError(f"{out_path}: the reloaded file differs from what was written under {bad[:4]} ({len(bad)})")
+    lines = [
+        f"full fine-tune {ident['model_id']}: a standalone file (the whole trained network, nothing folded); preset {pname!r} "
+        f"(slot {slot!r}, datasets {spec_p['datasets']}) is the only preset; base {base_path} (release identity {base_ident}); "
+        f"weights {'ema (the EMA shadow)' if ema else 'raw'}",
+        f"masked base slot rows: {n_masked} tensors, "
+        + (
+            "bitwise the base"
+            if not drift
+            else f"{len(drift)} restored from the base (EMA drift max {max(drift.values()):.3e})"
+        ),
+        f"preset chosen: {pname!r} from {'preset_like ' + repr(preset_like) if like is not None and not new_slots else 'the new slot'}"
+        + (f"; {chosen[0]}" if chosen else ""),
+    ]
+    for line in lines:
+        logger.info(line)
+    return FullFinetuneReport(path=str(out_path), preset=pname, slot=slot, base_checkpoint=base_path, model_id=ident["model_id"],
+                              base_model_id=base_ident, ema=ema, masked_rows=n_masked, lines=lines)  # fmt: skip
+
+
+def _onto_release_new_slot(
+    release, rec, rel_sd, variants, table, carried, state, plain, adapters, spec, how, slot, cut_rec, cut_spec, *, out_path,
+    release_file, variant, preset, theory, trained, eval, name, version, size, ema, cut_preset,  # noqa: A002
+) -> ReleaseExportReport:  # fmt: skip
+    """``export_lora_onto_release`` of a run that adds a head slot: the release file grown by the slot (its head rows, its datasets'
+    table rows, its embedding-group row, from the run), an OWNING LoRA variant of the slot (the release's own record shape: slot,
+    datasets, embedding group, the adapter on the release backbone; two stages combined when the cut preset was LoRA-served) and ONE
+    preset serving it. Every release tensor (its part of a grown tensor), preset and variant is checked bitwise after the reload."""
+    rec2, state2, maps = _grow_release(rec, rel_sd, release.config, state["chi_config"], plain, slot)
+    pspec = _new_slot_preset(state["chi_config"], slot, set(dataset_names(cut_rec)), cut_spec, theory, variant)
+    new_variant = {"lora": spec, "slot": slot, "datasets": list(pspec["datasets"]), "embedding_group": pspec["embedding_group"],
+                   "sha256": None, "trained": _provenance(trained, rec.get("model_id"), release_file), "eval": eval}  # fmt: skip
+    record = {**rec2, **carried}
+    ident = own_identity(rec, rec.get("model_id"), name=name, version=version, size=size)
+    record.update(ident)
+    record["format_version"] = rec.get("format_version")
+    record["variants"] = {**dict(carried.get("variants") or {}), variant: new_variant}
+    record["presets"] = {**dict(carried["presets"]), preset: pspec}
+    out = ChiModel(ChiConfig(**record), serving=release.serving, device="cpu")
+    out.potential.load_state_dict(state2, strict=True)
+    for vname in variants:
+        if (variants[vname] or {}).get("lora") is not None:
+            set_variant_adapters(out, vname, release.variants.adapters(vname))
+    set_variant_adapters(out, variant, adapters)
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
+    out.save_checkpoint(out_path)
+    back = ChiModel.from_checkpoint(str(out_path), device="cpu")
+    got = {k: v.cpu() for k, v in back.potential.state_dict().items()}
+    bad = sorted(k for k, v in rel_sd.items() if k not in got or not torch.equal(_release_part(k, got[k], maps), v))
+    bad += sorted(k for k, v in state2.items() if not torch.equal(got[k], v))
+    for vname in variants:
+        if (variants[vname] or {}).get("lora") is not None:
+            mine, theirs = back.variants.adapters(vname), release.variants.adapters(vname)
+            bad += sorted(f"{vname}:{k}" for k, v in theirs.items() if not torch.equal(mine[k].cpu(), v.cpu()))
+    new_ad = back.variants.adapters(variant)
+    bad += sorted(k for k, v in adapters.items() if not torch.equal(new_ad[k].cpu(), v.float()))
+    bad += sorted(f"preset {n}" for n, p in table.items() if back.config.presets.get(n) != p)
+    bad += sorted(f"variant {n}" for n, v in variants.items() if back.config.variants.get(n) != v)
+    if bad or back.serving != release.serving:
+        raise RuntimeError(
+            f"{out_path}: the release did not survive the export unchanged ({bad[:4]}, {len(bad)}; serving {back.serving})"
+        )
+    lines = [
+        f"variant {variant!r} [owning, {how}] of the NEW slot {slot!r} (datasets {pspec['datasets']}, embedding group "
+        f"{pspec['embedding_group']!r}): preset {preset!r} ({pspec['theory']}); {len(adapters) // 2} adapted linears, spec {spec}; "
+        f"cut {cut_preset!r}; weights {'ema (the EMA shadow)' if ema else 'raw'}",
+        f"release unchanged: {len(rel_sd)} tensors (their release part of the grown ones), {len(table)} presets, {len(variants)} "
+        "variants bitwise",
+        f"identity {ident['model_id']} (a fine-tune of {rec.get('model_id')}, recorded in the variant's trained text)",
+    ]
+    for line in lines:
+        logger.info(line)
+    return ReleaseExportReport(path=str(out_path), variant=variant, preset=preset, slot=slot, cut_preset=cut_preset,
                                combined=how, model_id=ident["model_id"], base_model_id=rec.get("model_id"),
                                adapters=len(adapters) // 2, ema=ema, lines=lines)  # fmt: skip

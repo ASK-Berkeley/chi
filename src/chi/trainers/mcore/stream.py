@@ -43,6 +43,7 @@ from chi.data import (
     megatron_data_parallel_sampler_kwargs,
     rotation_transform,
 )
+from chi.data.index_cache import cache_key_fields
 from chi.data.reader_factory import direct_read_options, train_subsample_from_config
 from chi.data.shared_index_store import staging_root_of
 from chi.trainers.mcore.resume_utils import resolve_epoch_offset
@@ -283,6 +284,7 @@ class ToolkitMicrobatchIterator:
             start_global_batch=start_global_batch,
             index_cache_dir=cache_dir,
             cache_key=cache_key,
+            cache_key_fields=cache_key_fields(self.run_cfg, "train") if cache_key else None,
             staging_root=staging_root_of(run_cfg),
             require_staged_index=bool(packing_cfg.get("require_staged_index", False)),
         )

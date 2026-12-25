@@ -45,7 +45,13 @@ from nvalchemi_models.models.chi import training as T
 from chi.config.runconfig import ROUTE_DEFAULTS
 
 
-__all__ = ["training_routes"]
+__all__ = ["routes_line", "training_routes"]
+
+
+def routes_line(trainer_options: dict[str, Any]) -> str:
+    """The resolved ``model.routes`` of a run as one log line (a route that is off shows as off or false)."""
+    r = {**ROUTE_DEFAULTS, **(trainer_options.get("routes") or {})}
+    return "model.routes: " + ", ".join(f"{k}={v}" for k, v in r.items())
 
 
 def training_routes(
@@ -83,8 +89,9 @@ def training_routes(
         routes.append(T.FusedListAttention(mode="kernel" if (gradient and cuda) else r["fused_list_attention"]))
     elif gradient and cuda:
         raise ValueError(
-            "gradient-force heads train on CUDA only on the list-attention kernels (model.routes.fused_list_attention: auto "
-            "or kernel); the torch reference materialises the full pair tensors per layer"
+            "gradient-force heads train on CUDA only on the list-attention kernels: the torch reference materialises the full "
+            "pair tensors per layer and runs out of memory; use model.routes.backend: cute (model.routes.backend: torch and "
+            "model.routes.fused_list_attention: off turn the kernels off)"
         )
 
     if r["fused_image_lists"] != "off":

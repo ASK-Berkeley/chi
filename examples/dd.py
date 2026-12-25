@@ -14,16 +14,16 @@ Ownership follows the package's rule: the global atom ids, in order, are cut int
 the ranks in contiguous blocks. The atoms are first sorted along a space-filling (Morton) curve, so that a block is a compact
 region of space and its halo stays small.
 
-Systems (``omat-pbe`` preset, rattled by 0.03 Angstrom, fixed seed):
+Systems (``--preset``, default ``omat-pbe``; rattled by 0.03 Angstrom, fixed seed; ``--open`` for non-periodic boundaries):
 - ``nacl``: rock salt, ``repeat**3`` conventional cells (8 atoms each; 4 -> 512 atoms);
 - ``si``: diamond silicon, ``repeat**3`` cubic cells (8 atoms each).
 
 Rank 0 then evaluates the whole system on its own GPU through :class:`~chi.inference.potential.ChiPotential` (the same model,
-the same precision class, the optimized single-GPU path) and prints one line:
+the same precision class, the single-GPU CuTe path) and prints one line:
 ``RESULT dd system=.. n=.. world=.. dE=.. eV/atom dF_rel_l2=.. dF_max=.. eV/A dS_max=.. eV/A^3 wall=..s``.
 
 Requirements and limits:
-- one process per GPU, NCCL, the optimized kernels;
+- one process per GPU, NCCL, the CuTe kernels;
 - every rank needs at least one tile, so ``n > (world - 1) * 128``;
 - the package refuses what it does not serve (an architecture, a too-large block for a gradient head, ...) with a typed error
   that every rank raises alike.
@@ -84,26 +84,20 @@ def owned_block(n: int, world: int, rank: int) -> tuple[int, int]:
     return bounds[rank], bounds[rank + 1]
 
 
-def preset_dataset_id(potential, preset: str) -> int:
-    """Index of the preset's dataset in ``sorted(dataset_list)`` (the ``dataset_id`` of the domain-decomposed call).
+def check_preset(potential, preset: str) -> None:
+    """Exit with a message for an unknown preset or a per-element route (+U), which the domain-decomposed path does not serve.
 
-    The model package has no public preset -> dataset-id lookup yet: this takes the preset's first dataset from the
-    checkpoint's preset table (how the package resolves a plain preset) and maps the name with the public
-    ``dataset_key_to_id_from_config``. It serves PLAIN presets only: a preset with a LoRA variant (its
-    adapter is folded in by ``select_preset``, which the domain-decomposed path does not see) or a per-element route (+U)
-    exits with an error here; run those on one GPU through :class:`~chi.inference.potential.ChiPotential`."""
+    A preset with a LoRA variant (``omol``, ``r2scan-matpes``, ...) is served: the model package loads the variant's folded weights
+    from the ``ChiModel`` and the preset's dataset id with it (``DomainPredictor.dataset_id``)."""
     table = potential.model.potential.config.presets or {}
     entry = table.get(preset)
     if entry is None:
         raise SystemExit(f"unknown preset {preset!r}; this model has {sorted(table)}")
-    if entry.get("route") or entry.get("variant"):
+    if entry.get("route"):
         raise SystemExit(
-            f"preset {preset!r} has a LoRA variant or a per-element route; this example serves plain presets only "
-            f"(e.g. omat-pbe, salex-pbe, oc20); run it on one GPU with ChiPotential instead"
+            f"preset {preset!r} picks its dataset per element (a +U preset); this example serves presets with one dataset "
+            f"(e.g. omat-pbe, r2scan-matpes, omol); run it on one GPU with ChiPotential instead"
         )
-    from nvalchemi_models.models.chi.training import dataset_key_to_id_from_config
-
-    return dataset_key_to_id_from_config(potential.model.potential.config)[str(entry["datasets"][0])]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -112,6 +106,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--system", choices=sorted(SYSTEMS), default="nacl")
     ap.add_argument("--repeat", type=int, default=4, help="cubic cells per axis (8 atoms each)")
     ap.add_argument("--preset", default="omat-pbe")
+    ap.add_argument(
+        "--open", action="store_true", help="non-periodic boundaries (for the molecular presets, e.g. --preset omol)"
+    )
     ap.add_argument(
         "--no-reference", action="store_true", help="skip the single-GPU comparison (systems too large for one GPU)"
     )
@@ -127,17 +124,18 @@ def main(argv: list[str] | None = None) -> int:
     device = torch.device("cuda", local_rank)
     dist.init_process_group("nccl", device_id=device)
 
-    # optimized=False: this rank needs only the model; the domain predictor builds its own optimized runtime
+    # backend="torch": this rank needs only the model; the domain predictor builds its own CuTe runtime
     potential = ChiPotential.from_checkpoint(
-        args.checkpoint, device=device, preset=args.preset, optimized=False, high_precision=True
+        args.checkpoint, device=device, preset=args.preset, backend="torch", high_precision=True
     )
-    dataset_id = preset_dataset_id(potential, args.preset)
+    check_preset(potential, args.preset)
     pos, z, cell = build_system(args.system, args.repeat)
     n = len(z)
     lo, hi = owned_block(n, world, rank)
 
-    predictor = load_domain_predictor(potential.model.potential, high_precision=True, device=device)
-    pbc = torch.ones(3, dtype=torch.bool, device=device)
+    predictor = load_domain_predictor(potential.model, high_precision=True, device=device, preset=args.preset)
+    dataset_id = predictor.dataset_id
+    pbc = torch.full((3,), not args.open, dtype=torch.bool, device=device)
     dist.barrier()
     t0 = time.perf_counter()
     result = predictor.predict(
@@ -177,14 +175,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_reference:
             print(f"{line} E={energy:.6f} eV wall={wall_max:.2f}s", flush=True)
         else:
-            reference = ChiPotential(potential.model, optimized=True)
+            reference = ChiPotential(potential.model, backend="cute")
             mapping = systems_to_mapping(
                 [
                     SystemInput(
                         torch.as_tensor(z),
                         torch.as_tensor(pos),
                         torch.as_tensor(cell),
-                        torch.ones(3, dtype=torch.bool),
+                        torch.full((3,), not args.open, dtype=torch.bool),
                     )
                 ],
                 reference.dataset_names,
@@ -197,7 +195,9 @@ def main(argv: list[str] | None = None) -> int:
             s_ref6 = np.array([s_ref[0, 0], s_ref[1, 1], s_ref[2, 2], s_ref[1, 2], s_ref[0, 2], s_ref[0, 1]])
             de = abs(energy - float(ref["energy"].reshape(-1)[0])) / n
             df = forces - f_ref
-            ds = "n/a" if stress is None else f"{float(np.abs(stress.reshape(-1)[:6] - s_ref6).max()):.2e}"
+            ds = (
+                "n/a" if stress is None or args.open else f"{float(np.abs(stress.reshape(-1)[:6] - s_ref6).max()):.2e}"
+            )
             print(
                 f"{line} dE={de:.2e} eV/atom dF_rel_l2={np.linalg.norm(df) / np.linalg.norm(f_ref):.2e} "
                 f"dF_max={np.abs(df).max():.2e} eV/A dS_max={ds} eV/A^3 E={energy:.6f} eV wall={wall_max:.2f}s",

@@ -24,8 +24,8 @@ NO_BB = (
 BACKBONE = "bf16-backbone-fp32-residual"
 
 
-def _make(overrides: list[str] | None = None, trainer: str = "toolkit") -> dict:
-    return make_model_config(build_resolved_config(compose_fixture("tiny", overrides)), trainer=trainer)
+def _make(overrides: list[str] | None = None, trainer: str = "toolkit", root: str = "tiny") -> dict:
+    return make_model_config(build_resolved_config(compose_fixture(root, overrides)), trainer=trainer)
 
 
 def test_fp32_policy_maps_to_fp32():
@@ -78,7 +78,7 @@ def test_embedding_groups_wire_through_to_the_fields():
     list (and so ``dataset_id``) stays per dataset."""
     fields = _make([FP32, NO_BB])
     groups = fields["dataset_embedding_groups"]
-    assert groups["omol_relax_v6"] == groups["omol_biomolecules"] == "omega_b97m_v_omol"
+    assert groups["omol_relax"] == groups["omol_biomolecules"] == "omega_b97m_v_omol"
     assert groups["salex25_pbe"] == groups["salex25_extra_pbe"] == "pbe_salex"
     assert "dataset_embedding_designated" not in fields
     assert len(fields["dataset_list"]) == len(set(fields["dataset_list"]))
@@ -106,8 +106,10 @@ def test_root_builds_on_the_toolkit():
 
 
 def test_backbone_policy_is_the_toolkit_model_field():
-    assert _make()["precision_policy"] == BACKBONE  # tiny carries the root's policy
-    assert _make(trainer="mcore")["precision_policy"] == BACKBONE
+    # tiny_h24 (the fused list layout) carries the root's bf16 backbone; tiny (4 heads x 32) is outside that layout
+    assert _make(root="tiny_h24")["precision_policy"] == BACKBONE
+    assert _make(trainer="mcore", root="tiny_h24")["precision_policy"] == BACKBONE
+    assert _make()["precision_policy"] == "fp32"
     assert (
         _make(["training.precision.policy=fp32-with-bf16-attn-mlp", NO_BB])["precision_policy"]
         == "fp32-with-bf16-attn-mlp"

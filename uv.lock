@@ -9,11 +9,11 @@ resolution-markers = [
 [manifest]
 constraints = [
     { name = "cuequivariance", specifier = "==0.11.1" },
-    { name = "cuequivariance-ops-cu13", specifier = "==0.11.1" },
-    { name = "cuequivariance-ops-torch-cu13", specifier = "==0.11.1" },
     { name = "cuequivariance-torch", specifier = "==0.11.1" },
-    { name = "torch", specifier = "==2.15.0" },
-    { name = "torchvision", specifier = "==0.29.1" },
+    { name = "torch", marker = "sys_platform != 'darwin'", specifier = "==2.15.0", index = "https://download.pytorch.org/whl/cu132" },
+    { name = "torch", marker = "sys_platform == 'darwin'", specifier = "==2.15.0" },
+    { name = "torchvision", marker = "sys_platform != 'darwin'", specifier = "==0.29.1", index = "https://download.pytorch.org/whl/cu132" },
+    { name = "torchvision", marker = "sys_platform == 'darwin'", specifier = "==0.29.1" },
 ]
 overrides = [
     { name = "nvidia-nccl-cu13", specifier = "==2.30.7" },
@@ -293,22 +293,18 @@ dependencies = [
     { name = "numpy" },
     { name = "nvalchemi-models" },
     { name = "nvalchemi-toolkit" },
+    { name = "nvalchemi-toolkit-ops", extra = ["torch-cu13"], marker = "sys_platform != 'darwin'" },
+    { name = "nvidia-cutlass-dsl", extra = ["cu13"], marker = "sys_platform != 'darwin'" },
+    { name = "nvidia-physicsnemo", marker = "sys_platform != 'darwin'" },
     { name = "omegaconf" },
     { name = "torch", version = "2.15.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform == 'darwin'" },
     { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
+    { name = "torchvision", version = "0.29.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
     { name = "wandb" },
     { name = "zarr" },
 ]
 
 [package.optional-dependencies]
-cu13 = [
-    { name = "cuequivariance-ops-torch-cu13", marker = "sys_platform != 'darwin'" },
-    { name = "nvalchemi-toolkit-ops", extra = ["torch-cu13"], marker = "sys_platform != 'darwin'" },
-    { name = "nvidia-cutlass-dsl", extra = ["cu13"], marker = "sys_platform != 'darwin'" },
-    { name = "nvidia-physicsnemo", marker = "sys_platform != 'darwin'" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
-    { name = "torchvision", version = "0.29.1+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" }, marker = "sys_platform != 'darwin'" },
-]
 mcore = [
     { name = "megatron-core" },
     { name = "nvidia-curand", marker = "sys_platform == 'linux'" },
@@ -326,7 +322,6 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "ase" },
-    { name = "cuequivariance-ops-torch-cu13", marker = "sys_platform != 'darwin' and extra == 'cu13'", specifier = ">=0.8.0" },
     { name = "google-crc32c", specifier = ">=1.8.0" },
     { name = "hydra-core", specifier = ">=1.3.2" },
     { name = "megatron-core", marker = "extra == 'mcore'", git = "https://github.com/NVIDIA/Megatron-LM.git?rev=69f3b340036ee02bb8cc164aa766509d2cba6689" },
@@ -335,14 +330,14 @@ requires-dist = [
     { name = "numpy" },
     { name = "nvalchemi-models", git = "https://github.com/EricZQu/nvalchemi-models.git?branch=chi-model" },
     { name = "nvalchemi-toolkit", specifier = ">=0.4.0,<0.5" },
-    { name = "nvalchemi-toolkit-ops", extras = ["torch-cu13"], marker = "sys_platform != 'darwin' and extra == 'cu13'", specifier = ">=0.6.0,<0.7.0" },
+    { name = "nvalchemi-toolkit-ops", extras = ["torch-cu13"], marker = "sys_platform != 'darwin'", specifier = ">=0.6.0,<0.7.0" },
     { name = "nvidia-curand", marker = "sys_platform == 'linux' and extra == 'mcore'", specifier = ">=10.4,<10.5" },
-    { name = "nvidia-cutlass-dsl", extras = ["cu13"], marker = "sys_platform != 'darwin' and extra == 'cu13'", specifier = ">=4.9.0,<5.0" },
-    { name = "nvidia-physicsnemo", marker = "sys_platform != 'darwin' and extra == 'cu13'", specifier = ">=2.2.0" },
+    { name = "nvidia-cutlass-dsl", extras = ["cu13"], marker = "sys_platform != 'darwin'", specifier = ">=4.9.0,<5.0" },
+    { name = "nvidia-physicsnemo", marker = "sys_platform != 'darwin'", specifier = ">=2.2.0" },
     { name = "omegaconf", specifier = ">=2.3.0" },
-    { name = "torch", specifier = ">=2.15,<2.16" },
-    { name = "torch", marker = "sys_platform != 'darwin' and extra == 'cu13'", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "chi", extra = "cu13" } },
-    { name = "torchvision", marker = "sys_platform != 'darwin' and extra == 'cu13'", index = "https://download.pytorch.org/whl/cu132", conflict = { package = "chi", extra = "cu13" } },
+    { name = "torch", marker = "sys_platform != 'darwin'", specifier = ">=2.15,<2.16", index = "https://download.pytorch.org/whl/cu132" },
+    { name = "torch", marker = "sys_platform == 'darwin'", specifier = ">=2.15,<2.16" },
+    { name = "torchvision", marker = "sys_platform != 'darwin'", index = "https://download.pytorch.org/whl/cu132" },
     { name = "transformer-engine", extras = ["pytorch"], marker = "extra == 'mcore'", specifier = "==2.14.0" },
     { name = "wandb", specifier = ">=0.27.2" },
     { name = "zarr", specifier = ">=3.2.0" },
@@ -489,35 +484,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/dd/98/be6b9d839c351deacfae5ee2b5e2b66836253131d34a543d575b883bf995/cuequivariance-0.11.1.tar.gz", hash = "sha256:86c754cfc301227945a3e33a56bc2dc4ecc96328dc5246d91bda4b087cb86278", size = 219501, upload-time = "2026-08-07T07:27:24.573Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e7/a8/7f99cfa83f61d2d8cb29f31e1f90a6233873a6038b4cdfb30179ef90e5a6/cuequivariance-0.11.1-py3-none-any.whl", hash = "sha256:b570d4dc6f798a06c7333283a4b36e580272985abcb65843339984a84544395c", size = 250800, upload-time = "2026-08-07T07:27:23.293Z" },
-]
-
-[[package]]
-name = "cuequivariance-ops-cu13"
-version = "0.11.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "nvidia-cublas" },
-    { name = "nvidia-ml-py" },
-    { name = "platformdirs" },
-    { name = "tqdm" },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/76/3c2650a5c6cbf789e1f49685fff62cf7765f345e9e5f5773bba3a3a7b27f/cuequivariance_ops_cu13-0.11.1-py3-none-manylinux_2_24_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:58fe1dc5f81c9e03e5deca3b7c39b6765d53de0b65dc2d9bc0cff3da5ff285a0", size = 37143624, upload-time = "2026-08-07T06:11:28.444Z" },
-    { url = "https://files.pythonhosted.org/packages/72/f1/b1f191b91d049780eb4db2605b81af28a697710c4ac219708bcba192f80c/cuequivariance_ops_cu13-0.11.1-py3-none-manylinux_2_24_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:2dc36684116ac1eb7ee835b7c58c7000df992f996d91566d033f2aab71263396", size = 37221806, upload-time = "2026-08-07T06:12:09.852Z" },
-]
-
-[[package]]
-name = "cuequivariance-ops-torch-cu13"
-version = "0.11.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "cuequivariance-ops-cu13" },
-    { name = "scipy" },
-    { name = "torch", version = "2.15.0+cu132", source = { registry = "https://download.pytorch.org/whl/cu132" } },
-]
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/fb/bb/b1c6ef2a8a474ebeb4a43ccc58852f2ee2db47552dbd40d4015c911588c1/cuequivariance_ops_torch_cu13-0.11.1-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:57e8c2f100a4a0e97c7de3a40b7c64add9b36615eebfd9218fec752f1746d6f8", size = 455384, upload-time = "2026-08-07T06:12:37.943Z" },
-    { url = "https://files.pythonhosted.org/packages/b3/a1/42c6e78a654c28ba03932e7c7bfb2918ae5828488aae30322ced83379a19/cuequivariance_ops_torch_cu13-0.11.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:589d92f136437b295f65819c1d2af11ecbed1db19558ed9ee482291d1c837aae", size = 460322, upload-time = "2026-08-07T06:12:39.083Z" },
 ]
 
 [[package]]
@@ -1242,7 +1208,7 @@ wheels = [
 [[package]]
 name = "nvalchemi-models"
 version = "0.1.0"
-source = { git = "https://github.com/EricZQu/nvalchemi-models.git?branch=chi-model#1a9cd4dfb36769004dbd7afea6080f91bfae3cc2" }
+source = { git = "https://github.com/EricZQu/nvalchemi-models.git?branch=chi-model#7bc8e92a80d287e39a0574a0a447d32c3b894e03" }
 dependencies = [
     { name = "apache-tvm-ffi" },
     { name = "cuequivariance" },
@@ -1331,7 +1297,6 @@ dependencies = [
 wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cublas/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_aarch64.whl", hash = "sha256:4eb1472bf92b741e7cf24da7978dde251b58ddec2092d9f6a04f3623eb4e9a15" },
     { url = "https://pypi.nvidia.com/nvidia-cublas/nvidia_cublas-13.4.1.3-py3-none-manylinux_2_27_x86_64.whl", hash = "sha256:a5917cb642cfb07f4a0231ee16aec7e2e0357d8cb8b1b78a0c9c68dba3e6afc7" },
-    { url = "https://pypi.nvidia.com/nvidia-cublas/nvidia_cublas-13.4.1.3-py3-none-win_amd64.whl", hash = "sha256:7e7f780caf07bde7b36b0d25bdad29e8ccbacfc4b75066907bdb601af1e6d4aa" },
 ]
 
 [[package]]
@@ -1359,7 +1324,6 @@ source = { registry = "https://pypi.nvidia.com/" }
 wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cuda-nvrtc/nvidia_cuda_nvrtc-13.2.86-py3-none-manylinux2010_x86_64.manylinux_2_12_x86_64.whl", hash = "sha256:8111c5130e967b78222ea2124145f8efe9ce201b752b2579a2513100a53be1c5" },
     { url = "https://pypi.nvidia.com/nvidia-cuda-nvrtc/nvidia_cuda_nvrtc-13.2.86-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:1e5d7b411a2eb83f5c71c98d58133a763fc9fa86a4241ee320c5c4782d9ad1fd" },
-    { url = "https://pypi.nvidia.com/nvidia-cuda-nvrtc/nvidia_cuda_nvrtc-13.2.86-py3-none-win_amd64.whl", hash = "sha256:bf070582c2d8b03f681cea8d34a9de900d808607deb813a826ecb3a585606f9a" },
 ]
 
 [[package]]
@@ -1526,15 +1490,6 @@ wheels = [
     { url = "https://pypi.nvidia.com/nvidia-cutlass-dsl-libs-cu13/nvidia_cutlass_dsl_libs_cu13-4.9.0-cp313-cp313-manylinux_2_28_x86_64.whl", hash = "sha256:5669a315d80bc878648cb8d82e8ee82ede5051d99335dbfd4f279eac830aff2c" },
     { url = "https://pypi.nvidia.com/nvidia-cutlass-dsl-libs-cu13/nvidia_cutlass_dsl_libs_cu13-4.9.0-cp313-cp313-win_amd64.whl", hash = "sha256:3e844650567b6030da9ee197cd7086562bd91f968e21ece055972031e5142744" },
     { url = "https://pypi.nvidia.com/nvidia-cutlass-dsl-libs-cu13/nvidia_cutlass_dsl_libs_cu13-4.9.0-cp313-cp313-win_arm64.whl", hash = "sha256:74aea90b81f13fa709bea8aa2ea866f0eed688dfcae2c30b816799202c604320" },
-]
-
-[[package]]
-name = "nvidia-ml-py"
-version = "13.620.70"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/de/cc/d447db1c75fef213d800a872b82249ba0e4c6b2653cc7204c283954a62ee/nvidia_ml_py-13.620.70.tar.gz", hash = "sha256:47bec673ded939be02a019da44d0fbe241af2f257679e7dbe15b569fb1547ffb", size = 57882, upload-time = "2026-12-10T15:23:08.436Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/06/2d/ed933f51fb38d0a4e72e2fa148aafcb5a0158a96f115639f1693f4af782e/nvidia_ml_py-13.620.70-py3-none-any.whl", hash = "sha256:fc0f62c93a180e6b19ab3f95942aca08d6139ed4208968c95863af499605d201", size = 58480, upload-time = "2026-12-10T15:23:07.567Z" },
 ]
 
 [[package]]

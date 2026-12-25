@@ -24,9 +24,12 @@ fed by one teacher reuse the cached output: ``consumers`` says how many ``get`` 
 
 Process-wide state: the training networks bind the list-attention line, its capacity and the cutoff taper at build, so a teacher
 and a student of different precision classes share one process. ``kernel_impl`` is read from the process at every call (one value
-for both). A SERVED teacher (the teacher-label mode) writes its kernel switches into the process and the student's gradient-head
-double backward through the displacement moments reads the process precision line: :func:`check_switch_agreement` refuses that
-mix.
+for both). A SERVED teacher (the teacher-label mode) sets the process switches to its own values at its first call and leaves
+them set: after a high-precision teacher's first call the process precision line stays six_term for the rest of the run. The
+student's kernels take their line from the student network, and the step-1 gradient with the process line at six_term or bf16
+differs by no more than a rerun, so a student of either class trains next to a teacher of either class. The torch references of
+the displacement moments (used only without a kernel) read the process line. :func:`describe_precision_classes` names the two
+classes in the log.
 """
 
 from __future__ import annotations
@@ -37,11 +40,12 @@ import logging
 import math
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import torch
+from nvalchemi.models.base import BaseModelMixin
 from torch import nn
 
 from chi.trainers.toolkit.losses import loss_prediction_key
@@ -58,6 +62,9 @@ __all__ = [
     "TEACHER_PREFIX",
     "TEACHER_STRESS_TASK",
     "ChiTeacherProvider",
+    "EnergyBitsTeacher",
+    "TeacherPresetError",
+    "teacher_label_strategy",
     "DistillConfig",
     "DistillProjection",
     "DistillTrainModel",
@@ -67,9 +74,10 @@ __all__ = [
     "ToolkitDistillation",
     "apply_distill_meta",
     "apply_student_shape",
+    "as_packer_input",
     "attach_distill_projection",
     "attach_projection",
-    "check_switch_agreement",
+    "describe_precision_classes",
     "distill_hidden_loss",
     "distill_loss_tasks",
     "distill_training_fn",
@@ -77,6 +85,7 @@ __all__ = [
     "load_distill_proj",
     "load_students_from_checkpoints",
     "load_teacher",
+    "mixture_datasets",
     "resolve_student_init",
     "select_packs",
     "student_run_cfg",
@@ -582,6 +591,7 @@ class TeacherOutput:
     hidden: torch.Tensor
     forces: torch.Tensor | None = None
     stress: torch.Tensor | None = None
+    teacher_ms: float | None = None  # the teacher forward's time when the provider measures it; None = not measured
 
 
 class TeacherProvider(Protocol):
@@ -820,7 +830,7 @@ class ToolkitDistillation:
         gen = torch.Generator().manual_seed(20261106 + rank)
         if rank == 0:
             logger.info(
-                "distillation: teacher %s (hidden %d, high high high high high high high high precision %s) -> student hidden %s; coef=%g loss=%s pack_fraction=%g",
+                "distillation: teacher %s (hidden %d, high precision %s) -> student hidden %s; coef=%g loss=%s pack_fraction=%g",
                 cfg.teacher_path,
                 provider.hidden_size,
                 cfg.teacher_high_precision,
@@ -982,7 +992,9 @@ def teacher_target_losses(
 
 # ------------------------------------------------------------------------------------- teacher labels (DistillationStrategy)
 TEACHER_PREFIX = "teacher_"
-# the signals the stacked energy / force (and stress, when the heads carry it) tasks read
+# the signals the stacked energy / force (and stress, when the heads carry it) tasks read. DistillationStrategy takes built-in signal
+# names only, so the teacher's energy reaches the loss as the fp32 teacher_energy (EnergyBitsTeacher's exact bits need a TeacherSignal
+# spec, which only InProcessTeacherScorer takes)
 DISTILL_SIGNALS: tuple[str, ...] = ("energy", "forces")
 
 
@@ -996,31 +1008,160 @@ def switches_snapshot() -> dict[str, Any]:
     return dict(kernel_switches())
 
 
-def check_switch_agreement(student_config: Any, teacher: Any, *, allow: bool = False) -> dict[str, tuple[Any, Any]]:
-    """``{switch: (student, process)}`` for every process-wide switch a SERVED teacher (:func:`load_teacher`) leaves set that the
-    student would read: the list-attention precision line when the student has gradient heads (their double backward through the
-    displacement moments reads the process line). The student's own modules carry their list-attention line, capacity and cutoff
-    taper. Raises on a difference unless ``allow``. ``student_config``: the student network's config (``train_model.config``)."""
-    del teacher  # its switches are the process's after the load: compared through switches_snapshot()
-    process = switches_snapshot()
-    diff: dict[str, tuple[Any, Any]] = {}
-    gradient = not bool(getattr(student_config, "direct_forces", True))
-    if gradient and "kernel_precision" in process:
-        mine = getattr(student_config, "kernel_precision", None)
-        if mine is not None and mine != process["kernel_precision"]:
-            diff["kernel_precision"] = (mine, process["kernel_precision"])
-    if diff and not allow:
-        raise ValueError(
-            "the served teacher set the process-wide kernel switches, and the student's gradient-head double backward reads "
-            "them: "
-            + ", ".join(f"{k}: student={s!r} process={t!r}" for k, (s, t) in diff.items())
-            + ". Use a teacher of the student's precision class, or label offline in a separate process; "
-            "training.distill.allow_switch_mismatch=true overrides this for diagnostics only."
-        )
-    return diff
+def _teacher_precision_line(teacher: Any) -> str | None:
+    """The list-attention precision line a served teacher runs (``six_term`` in the high-precision class, else ``bf16``), from its
+    serving record; ``None`` when the teacher carries none."""
+    potential = getattr(teacher, "potential", teacher)
+    high = getattr(potential, "high_precision", None)
+    if high is None:
+        return None
+    return "six_term" if bool(high) else "bf16"
+
+
+def describe_precision_classes(student_config: Any, teacher: Any) -> str:
+    """The log line naming the student's precision class and the served teacher's: any pair is supported (a default-class
+    student trained on high-precision labels is the usual one). The student's network carries its own list-attention line;
+    the teacher's line comes from its serving record."""
+    mine = str(getattr(student_config, "kernel_precision", None) or "bf16")
+    theirs = _teacher_precision_line(teacher) or "unknown"
+    name = {"bf16": "default", "six_term": "high-precision"}
+    return (
+        f"distillation precision classes: student {name.get(mine, mine)} (kernel_precision {mine}), "
+        f"teacher {name.get(theirs, theirs)} (kernel_precision {theirs})"
+    )
 
 
 _FIRST_STEP_LOGGED = False
+
+
+# the label fields a toolkit batch may carry into the student's loss (the teacher's, and stored ones)
+_LABEL_FIELDS = (
+    "energy",
+    "forces",
+    "stress",
+    "teacher_energy",
+    "teacher_energy_bits",
+    "teacher_forces",
+    "teacher_stress",
+)
+
+
+def _tensor_batch(data):
+    """A toolkit batch (dynamics frames, replay-buffer batches) as the packer's input view. No copy: positions keep their autograd
+    graph, and the labels a replay batch carries (``teacher_*``) come along."""
+    from nvalchemi_models.models.chi._inputs.tensor_batch import TensorBatch
+
+    fields = {
+        "positions": data.positions,
+        "atomic_numbers": data.atomic_numbers.long(),
+        "batch_idx": data.batch_idx.long(),
+        "batch_ptr": data.batch_ptr,
+    }
+    for name in ("charge", "spin", "dataset_id"):
+        value = getattr(data, name, None)
+        if value is not None:
+            fields[name] = value.reshape(-1, 1)
+    for name in ("cell", "pbc", *_LABEL_FIELDS):
+        value = getattr(data, name, None)
+        if value is not None:
+            fields[name] = value
+    return TensorBatch(fields)
+
+
+def as_packer_input(data):
+    """``data`` unchanged when it is already a packer input (``ChiBatch`` / ``TensorBatch``), else the view of a toolkit batch."""
+    from nvalchemi.data import Batch
+
+    return _tensor_batch(data) if isinstance(data, Batch) else data
+
+
+def teacher_label_strategy(
+    student: nn.Module,
+    teacher: nn.Module,
+    *,
+    optimizer_configs: list,
+    loss_fn: Any,
+    distill_cfg: Any,
+    device: torch.device,
+    num_steps: int,
+    hooks: list,
+    teacher_signals: frozenset | None = None,
+    **kwargs: Any,
+):
+    """The toolkit trainer's ``DistillationStrategy`` for ``training.distill.teacher_export``: the served teacher labels each batch
+    with ``teacher_signals`` (default: ``training.distill.signals`` or :data:`DISTILL_SIGNALS`) and the student trains on the labels
+    through :func:`distill_training_fn`. ``kwargs`` go to the strategy unchanged."""
+    from nvalchemi.training.distillation import DistillationStrategy
+
+    if teacher_signals is None:
+        teacher_signals = frozenset(distill_cfg.get("signals") or DISTILL_SIGNALS)
+    return DistillationStrategy(
+        models={"student": student, "teacher": teacher},
+        optimizer_configs={"student": optimizer_configs},
+        loss_fn=loss_fn,
+        training_fn=distill_training_fn,
+        teacher_signals=teacher_signals,
+        label_missing=bool(distill_cfg.get("label_missing", True)),
+        devices=[device],
+        num_steps=num_steps,
+        hooks=hooks,
+        **kwargs,
+    )
+
+
+class EnergyBitsTeacher(nn.Module, BaseModelMixin):
+    """The labelling teacher plus one more output, ``energy_bits``: the teacher's float64 energy ``[B, 1]`` reinterpreted as ``int64``.
+
+    The toolkit casts every floating field of a batch to the precision of the positions (fp32), which rounds a total energy to the
+    fp32 spacing at its size. An integer field is never cast, and the packer bit-casts ``teacher_energy_bits`` back to the exact
+    float64 (the mechanism the stored-label data path uses as ``energy_bits``). The label needs the signal spec
+    ``TeacherSignal("energy_bits", "energy_bits", "teacher_energy_bits", "system")``, which ``InProcessTeacherScorer`` takes and
+    ``DistillationStrategy`` does not. ``teacher`` stays public; :meth:`_label` is the one labelling call a subclass overrides.
+    """
+
+    def __init__(self, teacher: nn.Module) -> None:
+        super().__init__()
+        from nvalchemi.models.base import ModelConfig
+
+        self.teacher = teacher
+        inner = teacher.model_config
+        self.model_config = ModelConfig(
+            outputs=frozenset(inner.outputs) | {"energy_bits"},
+            active_outputs=set(inner.active_outputs) | {"energy_bits"},
+            autograd_outputs=frozenset(inner.autograd_outputs),
+            autograd_inputs=frozenset(inner.autograd_inputs),
+            required_inputs=frozenset(inner.required_inputs),
+            optional_inputs=frozenset(inner.optional_inputs),
+            supports_pbc=inner.supports_pbc,
+            needs_pbc=inner.needs_pbc,
+            neighbor_config=inner.neighbor_config,
+        )
+
+    @property
+    def embedding_shapes(self) -> dict[str, tuple[int, ...]]:
+        return self.teacher.embedding_shapes
+
+    def compute_embeddings(self, data, **kwargs: Any):
+        return self.teacher.compute_embeddings(data, **kwargs)
+
+    def direct_derivative_keys(self) -> set[str]:
+        return self.teacher.direct_derivative_keys()
+
+    def forward(self, data, **kwargs: Any):
+        return self._label(data, **kwargs)
+
+    def _label(self, data, **kwargs: Any):
+        bits = "energy_bits" in self.model_config.active_outputs
+        wanted = set(self.model_config.active_outputs) - {"energy_bits"}
+        if bits:
+            wanted.add("energy")
+        self.teacher.model_config.active_outputs = wanted
+        out = self.teacher(data, **kwargs)
+        if bits:
+            out["energy_bits"] = out["energy"].to(torch.float64).contiguous().view(torch.int64)
+        if "energy" not in self.model_config.active_outputs:
+            out.pop("energy", None)
+        return out
 
 
 def _student_loss(models: Mapping[str, Any], batch: Any) -> dict[str, Any]:
@@ -1029,7 +1170,10 @@ def _student_loss(models: Mapping[str, Any], batch: Any) -> dict[str, Any]:
     if not _FIRST_STEP_LOGGED:
         _FIRST_STEP_LOGGED = True
         logger.info("kernel switches at the first distillation step: %s", switches_snapshot())
-    packed = student.adapt_input(batch, target_source_prefix=TEACHER_PREFIX)
+    # under training.toolkit.sharding ddp / zero1 at more than one rank the strategy hands over the DistributedDataParallel
+    # wrapper: the input adapter is the network's own; the forward stays on the wrapper so the gradients are reduced
+    net = getattr(student, "module", student)
+    packed = net.adapt_input(as_packer_input(batch), target_source_prefix=TEACHER_PREFIX)
     out = student(packed, mode="train")
     losses = out.get("loss") if isinstance(out, dict) else None
     if not losses:
@@ -1054,23 +1198,64 @@ def distill_validation_fn(models: Mapping[str, Any], batch: Any) -> dict[str, An
     return merged
 
 
+def mixture_datasets(run_cfg: Any) -> list[str]:
+    """The datasets the run's train and val mixtures draw (``data.<split>.sampling.entries``): the ones a teacher must serve."""
+    names: set[str] = set()
+    for split in ("train", "val"):
+        mixture = run_cfg.data.get(split) or {}
+        sampling = mixture.get("sampling") or {}
+        names.update(str(e["dataset"]) for e in (sampling.get("entries") or []))
+    return sorted(names)
+
+
+class TeacherPresetError(ValueError):
+    """The teacher file has several presets and none is served by default, and ``training.distill.teacher_preset`` is unset."""
+
+
 def load_teacher(
     checkpoint: str,
     *,
     device: str | torch.device,
     high_precision: bool = True,
     wrapper: dict | None = None,
+    preset: str | None = None,
+    dense_periodic: str | None = None,
+    dataset_names: Sequence[str] | None = None,
+    required_datasets: Sequence[str] | None = None,
 ):
-    """The frozen labelling teacher: a served toolkit model over a native checkpoint (a gradient model for conservative forces)."""
+    """The frozen labelling teacher: a served toolkit model over a native checkpoint (a gradient model for conservative forces).
+    ``dataset_names``: the run's dataset_id namespace, ``sorted(data.dataset_order)``. The datapath stamps every batch with that
+    numbering and the teacher numbers its datasets by its own ``sorted(dataset_list)``, so the wrapper translates each id by name.
+    ``required_datasets`` (the run's training and validation datasets) the teacher does not have raise here, at the load; another
+    dataset it lacks raises at the first batch that carries it. ``None`` passes the ids through unchanged (the caller numbers the
+    datasets the teacher's way).
+    ``preset`` (``training.distill.teacher_preset``) selects the level of theory of a multi-preset release file (``omol``); a file
+    with one preset, or with a default one, needs none. A multi-preset file without a default and without ``preset`` raises
+    :class:`TeacherPresetError` here, at the load, naming the file's presets.
+    ``dense_periodic="image_sum"`` serves periodic systems on the molecular presets (their default refuses them)."""
+    from nvalchemi_models.models.chi._presets import preset_names
+
     from chi.inference.potential import ChiPotential
     from chi.inference.toolkit import ChiToolkitModel
 
     if wrapper:
         raise ValueError(f"training.distill.wrapper: no wrapper options are supported, got {sorted(wrapper)}")
     potential = ChiPotential.from_checkpoint(
-        checkpoint, device=device, optimized=True, high_precision=bool(high_precision)
+        checkpoint,
+        device=device,
+        preset=preset,
+        backend="cute",
+        high_precision=bool(high_precision),
+        dense_periodic=dense_periodic,
     )
-    teacher = ChiToolkitModel(potential)
+    if preset is None and potential.model.served_preset is None:
+        names = preset_names(potential.model.config)
+        if names:
+            raise TeacherPresetError(
+                f"training.distill.teacher_preset is required: the teacher file {checkpoint} has several presets and no default "
+                f"one ({', '.join(names)})"
+            )
+    teacher = ChiToolkitModel(potential, dataset_names=dataset_names, required_datasets=required_datasets)
     for p in teacher.parameters():
         p.requires_grad_(False)
     return teacher.eval()

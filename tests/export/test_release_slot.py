@@ -125,8 +125,8 @@ def test_the_cut_serves_the_preset(release, tmp_path, preset):
     assert len(cut.config.heads["grad_stack"]["slots"]) == 1 and not cut.config.presets and not cut.config.variants
     assert info["folded_variant"] == ("omol_lora" if preset == "omol" else None)
     systems = _run.periodic_systems(3, seed=41, cell=8.0, grid=2)
-    want = _run.served(_hp(release), preset, systems, "cpu", optimized=False)
-    got = _run.served(with_precision(cut, True), None, systems, "cpu", optimized=False, dataset=PRESET_DATASET[preset])
+    want = _run.served(_hp(release), preset, systems, "cpu", backend="torch")
+    got = _run.served(with_precision(cut, True), None, systems, "cpu", backend="torch", dataset=PRESET_DATASET[preset])
     # fp32: the 1-slot head stack sums in another order than the full one
     assert float((got["energy"] - want["energy"]).abs().max()) < 1e-5
     assert float((got["forces"] - want["forces"]).abs().max()) < 1e-5
@@ -199,6 +199,33 @@ def test_the_root_files_carry_the_cut_rows(release, preset):
     assert "'(" not in files["lora_1slot_x.yaml"]
     for d, v in (info["head_group_datasets"] or {}).items():
         assert list(root.model.head_group_datasets[d]) == list(v)
+    # every model key of the generated root is a model-group key or a ChiConfig field (a key nothing reads is a dead setting)
+    from nvalchemi_models.models.chi import ChiConfig
+
+    from tests.config import resolve_root
+
+    known = set(resolve_root("commonchem_gradft_high_precision").model) | set(ChiConfig.model_fields)
+    assert not set(root.model) - known, sorted(set(root.model) - known)
+
+
+def test_freed_datasets_leave_the_root_and_a_new_slot_takes_the_name(release):
+    """``free_datasets``: a release dataset served by another slot leaves the root's dataset list and embedding map, so a new slot
+    of the fine-tune trains on a dataset of that name; the cut's own datasets and unknown names are refused."""
+    state, _, info = cut_slot(release, "pbe")
+    root = OmegaConf.create(slot_root_files(state, info, "x", free_datasets=("ds_r1",))["x.yaml"])
+    assert list(root.data.dataset_order) == [d for d in DATASETS if d != "ds_r1"]
+    assert "ds_r1" not in root.data.dataset_embedding_groups and root.data.dataset_embedding_groups.ds_r2 == "r2b"
+    from chi.config.finetune import extend_run_config_for_finetune
+
+    root.training.finetune.new_slot = {"name": "r2new", "datasets": ["ds_r1"], "stats": {"ds_r1": {"mean": 0.0, "std": 1.0}},
+                                       "embedding_group": "r2new", "periodic": True}  # fmt: skip
+    root.supervision = OmegaConf.create(slot_root_files(state, info, "x")["supervision/x.yaml"].split("\n", 1)[1])
+    assert extend_run_config_for_finetune(root)
+    assert list(root.data.dataset_order)[-1] == "ds_r1" and root.data.dataset_embedding_groups.ds_r1 == "r2new"
+    with pytest.raises(SlotCutError, match="cannot be freed"):
+        slot_root_files(state, info, "x", free_datasets=("ds_a",))
+    with pytest.raises(SlotCutError, match="not datasets of the release"):
+        slot_root_files(state, info, "x", free_datasets=("nope",))
 
 
 def test_a_lora_on_the_cut_exports_as_one_standalone_file(release, tmp_path):
@@ -220,12 +247,12 @@ def test_a_lora_on_the_cut_exports_as_one_standalone_file(release, tmp_path):
         final, runtime=tiny_runtime(kernel_precision="six_term", linear_gemm_impl="bf16w"), weights="raw"
     )
     ref = _run.predictions(hp_net.potential, _run.to_batch(systems, cfg, "ds_m", n_pack=16), run.tasks)
-    got = _run.served(_hp(out), None, systems, "cpu", optimized=False, dataset="ds_m")
+    got = _run.served(_hp(out), None, systems, "cpu", backend="torch", dataset="ds_m")
     for kind in ("energy", "forces"):
         assert float((got[kind] - ref[kind]).abs().max() / ref[kind].abs().max()) < 1e-5, (
             kind
         )  # fp32: the folded weight rounds once, the parametrized forward adds in fp32 each call
-    untuned = _run.served(_hp(base), None, systems, "cpu", optimized=False, dataset="ds_m")
+    untuned = _run.served(_hp(base), None, systems, "cpu", backend="torch", dataset="ds_m")
     assert not torch.equal(got["energy"], untuned["energy"])  # the adapter moved the served energy
     # the same file with ONE plain preset (a copy of the preset the base was cut for): served by name, the same numbers; every other
     # preset name raises, listing what the file serves
@@ -263,7 +290,7 @@ def test_a_lora_on_the_cut_exports_as_one_standalone_file(release, tmp_path):
     assert model.config.presets["omol-ft"]["variant"] is None and model.config.presets["omol-ft"]["datasets"] == [
         "ds_m"
     ]
-    by_name = _run.served(_hp(named), "omol-ft", systems, "cpu", optimized=False)
+    by_name = _run.served(_hp(named), "omol-ft", systems, "cpu", backend="torch")
     assert all(torch.equal(by_name[k], got[k]) for k in ("energy", "forces"))
     for dropped in PRESETS:
         with pytest.raises(PresetError, match="omol-ft"):
@@ -272,7 +299,7 @@ def test_a_lora_on_the_cut_exports_as_one_standalone_file(release, tmp_path):
     with pytest.raises(PresetError, match="no presets"):
         ChiModel.from_checkpoint(out, device="cpu").select_preset("omol")
     with pytest.raises(ValueError, match="unknown dataset"):
-        _run.served(_hp(out), None, systems, "cpu", optimized=False, dataset="omol")
+        _run.served(_hp(out), None, systems, "cpu", backend="torch", dataset="omol")
 
 
 def model_id_of(path: str) -> str:
@@ -330,7 +357,7 @@ def test_a_lora_on_the_cut_exports_back_onto_the_release(release, tmp_path, pres
         final, runtime=tiny_runtime(kernel_precision="six_term", linear_gemm_impl="bf16w"), weights="raw"
     )
     ref = _run.predictions(hp_net.potential, _run.to_batch(systems, cfg, dataset, n_pack=16), run.tasks)
-    got = _run.served(_hp(out), f"{preset}-ft", systems, "cpu", optimized=False)
+    got = _run.served(_hp(out), f"{preset}-ft", systems, "cpu", backend="torch")
     for kind in ("energy", "forces"):
         # dev's fp32 tolerance (1e-5 relative): the full head stack and the 1-slot one sum in another order, and the served variant
         # folds the adapter into the weights (one fp32 rounding); measured 3e-6 (E) / 4e-6 (F) relative here
@@ -338,10 +365,10 @@ def test_a_lora_on_the_cut_exports_back_onto_the_release(release, tmp_path, pres
         print(f"export back [{how}] {kind}: max rel {rel:.3e}")
         assert rel < 1e-5, (kind, rel)
     for name in PRESETS:  # every release preset serves bitwise as before
-        a = _run.served(_hp(out), name, systems, "cpu", optimized=False)
-        b = _run.served(_hp(release), name, systems, "cpu", optimized=False)
+        a = _run.served(_hp(out), name, systems, "cpu", backend="torch")
+        b = _run.served(_hp(release), name, systems, "cpu", backend="torch")
         assert all(torch.equal(a[k], b[k]) for k in ("energy", "forces")), name
-    untuned = _run.served(_hp(release), preset, systems, "cpu", optimized=False)
+    untuned = _run.served(_hp(release), preset, systems, "cpu", backend="torch")
     assert not torch.equal(got["energy"], untuned["energy"])
 
 
@@ -358,3 +385,64 @@ def test_export_back_refuses_another_cut(release, tmp_path):
             name="mytuned",
             weights="raw",
         )
+
+
+def test_cut_script_reports_a_preset_the_model_refuses(release, tmp_path, monkeypatch, capsys):
+    """A preset error of the model package (here: an unavailable dispersion) exits 2 with the message and the file's presets."""
+    import importlib.util
+    from pathlib import Path
+
+    from nvalchemi_models.models.chi import _presets
+
+    def refuse(cfg, name):
+        raise PresetError(f"preset {name!r}: dispersion 'd3' is not available in this release")
+
+    monkeypatch.setattr(_presets, "resolve_preset", refuse)
+    script = Path(__file__).resolve().parents[2] / "scripts" / "cut_release_slot.py"
+    spec = importlib.util.spec_from_file_location("cut_release_slot", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main([release, "pbe", str(tmp_path / "out.safetensors")]) == 2
+    err = capsys.readouterr().err
+    assert "error: preset 'pbe': dispersion 'd3' is not available" in err
+    assert "presets of this file: omol, omol_base, pbe, r2a, r2b" in err
+
+
+def test_a_student_restricted_to_its_dataset_serves_it_with_no_arguments(release, tmp_path):
+    """``restrict_to_dataset``: the file the on-policy trainer exports for a student trained on ds_a2 (id 1 of its slot's two datasets)
+    serves ds_a2 through ``ChiPotential.from_checkpoint(path)`` with no arguments, and through the ASE calculator the docs page uses."""
+    import numpy as np
+    from ase import Atoms
+
+    from chi.export.release_slot import restrict_to_dataset
+    from chi.inference.ase_calculator import ChiCalculator
+    from chi.inference.potential import ChiPotential
+
+    cut_file, student = str(tmp_path / "cut.safetensors"), str(tmp_path / "student.safetensors")
+    write_slot_base(release, "pbe", cut_file)
+    restrict_to_dataset(cut_file, "ds_a2", student)
+    restricted = ChiModel.from_checkpoint(student, device="cpu")
+    assert list(restricted.config.dataset_list) == ["ds_a2"] and not restricted.config.presets
+    systems = _run.periodic_systems(3, seed=41, cell=8.0, grid=2)
+    cut = with_precision(ChiModel.from_checkpoint(cut_file, device="cpu"), True)
+    want = _run.served(cut, None, systems, "cpu", backend="torch", dataset="ds_a2")
+    other = _run.served(cut, None, systems, "cpu", backend="torch", dataset="ds_a")
+    assert (
+        float((other["energy"] - want["energy"]).abs().max()) > 1e-3
+    )  # the two datasets differ: a wrong id would show
+    got = _run.served(with_precision(restricted, True), None, systems, "cpu", backend="torch")
+    assert float((got["energy"] - want["energy"]).abs().max()) < 1e-5
+    assert float((got["forces"] - want["forces"]).abs().max()) < 1e-5
+    # the user's path: from_checkpoint with no arguments, then the ASE calculator, on the same first system
+    sys0 = systems[0]
+    atoms = Atoms(
+        numbers=sys0.atomic_numbers.numpy(),
+        positions=sys0.positions.double().numpy(),
+        cell=sys0.cell.double().numpy(),
+        pbc=True,
+    )
+    atoms.calc = ChiCalculator(
+        ChiPotential.from_checkpoint(student, device="cpu", backend="torch", high_precision=True)
+    )
+    n0 = len(atoms)
+    assert float(np.abs(atoms.get_forces() - want["forces"][:n0].numpy()).max()) < 1e-4

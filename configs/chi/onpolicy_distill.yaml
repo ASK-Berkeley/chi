@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# On-policy distillation: specialise a student to ONE system. The student runs its own molecular dynamics from the start structure, the
+# teacher labels the frames it visits, and the student trains on them (docs/training/on-policy-distillation.md). No dataset is read.
+# Run it through `python scripts/specialize_student.py` (it writes the student root this file extends and the structure files, runs this
+# root on every visible GPU and exports the student).
+defaults:
+  - local_student  # the student's training root, written by scripts/prepare_onpolicy_student.py
+  - _self_
+
+job:
+  run_name: onpolicy_distill
+
+cluster:
+  run_dir: ./runs
+  data_path_full: .
+
+data:
+  packing: {max_atoms_per_rank: 1024, max_atoms_per_pack: 1024}
+
+training:
+  optimizer:
+    lr: 1.0e-5  # a higher rate (5e-5, raw weights) made a student that already matches the teacher forget it on structures outside its own trajectories
+    min_lr: 1.0e-6
+    lr_decay_style: cosine
+    lr_warmup_iters: 10
+    lr_decay_iters: 200
+  schedule:
+    train_iters: 200  # optimizer steps (one segment = training_steps_per_segment of them)
+    log_interval: 10
+  checkpoint:
+    save_interval: 100
+  finetune: {enabled: false}  # the student is trained in full, not through the LoRA path of the 1-slot root
+  hooks:
+    metrics: {enabled: false}
+    ema: {enabled: true, decay: 0.99}  # the exported student carries the EMA weights (a short run on a few structures drifts)
+  logging:
+    wandb:
+      enabled: false
+  distill:
+    teacher_export: null  # the teacher's native checkpoint (required)
+    teacher_high_precision: true  # the labels come from the teacher in its high-precision class; a student of either class trains against it
+    teacher_dense_periodic: null  # image_sum: the teacher serves periodic structures on a molecular preset (the student's network still refuses them)
+    teacher_preset: null  # required when the teacher file has several presets (a release file); the level of theory the labels follow
+    on_policy:
+      dataset: null  # the student's dataset (head slot) the generated frames belong to (specialize_student.py: the preset's training dataset)
+      structures: {kind: file, path: null, count: 8, seed: 0}  # the start structures: any ASE-readable file, periodic or not (one frame per start; specialize_student.py writes it)
+      reference: {kind: file, path: null, count: 16, seed: 1}  # labelled once by the teacher, mixed into every batch at (1 - replay_ratio)
+      charge: 0  # total charge of every start structure
+      multiplicity: 1  # spin multiplicity (2S + 1) of every start structure
+      temperature: 300.0  # K
+      timestep_fs: 0.5
+      friction: 0.01  # 1 / fs
+      seed: 7
+      replay_ratio: 0.75
+      generation_steps: 100
+      label_frequency: 10
+      training_steps_per_segment: 20
+      batch_size: 4
+      replay_capacity: 4096

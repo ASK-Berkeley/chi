@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The 50M and 150M models, one teacher forward per step shared by the two students.
-# Student names `small` / `mid` match the three-student config, so exports and the phase-2 conversion work with two students.
+# Student names `small` / `mid` match the three-student config, so exports and the direct-to-gradient conversion work with two students.
 defaults:
   - commonchem_distill_base
   - _self_

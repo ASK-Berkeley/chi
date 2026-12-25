@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 #
-# GRADIENT (conservative-force) supervision: commonchemfull_efs_phase1.yaml with the forces / stress normalizer
+# GRADIENT (conservative-force) supervision: commonchemfull_efs_direct_pretrain.yaml with the forces / stress normalizer
 # blocks removed, nothing else changed. Paired with model.direct_forces=false, derive_heads_spec makes the stack kind
 # stacked_gradient_energy_force_stress.
 #   * the same K = 3 slots (omega_b97m_v, pbe, rpbe), the same datasets per slot, the same loss kinds and E / F / S
@@ -11,7 +11,7 @@
 #   * NO forces / stress normalizers: a gradient head predicts forces = -dE/dpos and stress = (1/V) dE/dstrain of the
 #     denormalised energy, i.e. in physical units, so the direct recipe's arcsinh_norm / mu_S tables are rejected
 #     (head_kinds.validate_gradient_loss_weight_spec). The force / stress losses are plain l2_norm on eV/A and eV/A^3.
-# Regenerate: copy commonchemfull_efs_phase1.yaml and delete every `normalizer:` block under `forces:` / `stress:`.
+# Regenerate: copy commonchemfull_efs_direct_pretrain.yaml and delete every `normalizer:` block under `forces:` / `stress:`.
 groups:
 - name: omega_b97m_v
   datasets:
@@ -32,7 +32,7 @@ groups:
   - omol_val_electrolytes_ood
   - omol_val_metal_ligand_ood
   - omol_val_uhs_ood
-  - omol_relax_v7
+  - omol_relax
   outputs:
     energy:
       task: omega_b97m_v_energy
@@ -99,7 +99,7 @@ groups:
           omol_val_uhs_ood:
             mean: ${data.stats.norm.omol.mu_E}
             std: ${data.stats.norm.omol.sigma_E}
-          omol_relax_v7:
+          omol_relax:
             mean: ${data.stats.norm.omol.mu_E}
             std: ${data.stats.norm.omol.sigma_E}
       element_refs:
@@ -122,7 +122,7 @@ groups:
           omol_val_electrolytes_ood: ${data.element_refs.omol}
           omol_val_metal_ligand_ood: ${data.element_refs.omol}
           omol_val_uhs_ood: ${data.element_refs.omol}
-          omol_relax_v7: ${data.element_refs.omol}
+          omol_relax: ${data.element_refs.omol}
     forces:
       task: omega_b97m_v_forces
       property: forces

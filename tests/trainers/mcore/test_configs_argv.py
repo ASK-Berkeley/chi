@@ -50,3 +50,17 @@ def test_tensor_parallel_is_refused():
     cfg = resolve_root("commonchem", [NO_GRAPHS, "training.parallel.tensor_model_parallel_size=2"], world_size=2)
     with pytest.raises(ValueError, match="data parallel only"):
         to_megatron_argv(cfg)
+
+
+def test_scoped_autocast_policy_is_refused_on_megatron_at_the_argv_build():
+    """``fp32-with-bf16-attn-mlp`` is the toolkit trainer's autocast context: the Megatron bridge refuses it before any model build,
+    naming the two policies Megatron runs; the toolkit side (``validate_policy(..., "hf")``) accepts it."""
+    from chi.config.precision import FP32_WITH_BF16_ATTN_MLP, validate_policy
+
+    cfg = resolve_root(
+        "commonchem",
+        [NO_GRAPHS, f"training.precision.policy={FP32_WITH_BF16_ATTN_MLP}", "model.routes.bf16_backbone=false"],
+    )
+    with pytest.raises(ValueError, match=r"bf16_backbone: true\).*toolkit trainer"):
+        to_megatron_argv(cfg)
+    validate_policy(cfg.model, "hf", policy=FP32_WITH_BF16_ATTN_MLP)

@@ -25,6 +25,7 @@ Invariants are checked where each value is consumed, not in an upfront
 from __future__ import annotations
 
 import datetime
+import logging
 import os
 import uuid
 from typing import Any
@@ -41,6 +42,7 @@ from chi.config.precision import (
 
 # Active run config, mirroring the multi-process trainer's ``_GLOBAL_ARGS`` / ``get_args()``.
 # Set once in the entrypoint; read by model_provider / forward_step / hooks.
+logger = logging.getLogger(__name__)
 _ACTIVE_RUN_CONFIG: DictConfig | None = None
 
 
@@ -435,8 +437,12 @@ def _plain(value: Any) -> Any:
     return value
 
 
-# ``model.routes``: which of the model package's training routes a run turns on. A bare YAML ``off`` arrives as False; ``off``
-# (or false) means the route is not passed to ``prepare_for_training``.
+# ``model.routes``: which of the model package's training routes a run turns on. ``backend`` picks the line: ``cute`` (default) =
+# every route at the value the shipped training roots use for the run's head kind and precision class (:func:`route_defaults`);
+# ``torch`` = every kernel route off (the torch reference; the double backward on its reference). The other keys are expert
+# overrides on top; null keeps the backend's default. A bare YAML ``off`` arrives as False; ``off`` (or false) means the route
+# is not passed to ``prepare_for_training``.
+ROUTE_BACKENDS = ("cute", "torch")
 ROUTE_MODES: dict[str, tuple[str, ...]] = {
     "fused_list_attention": ("off", "auto", "kernel"),
     "fused_image_lists": ("off", "auto", "kernel"),
@@ -446,37 +452,81 @@ ROUTE_MODES: dict[str, tuple[str, ...]] = {
     "fused_swiglu": ("off", "auto", "kernel"),
     "fast_weight_gradient": ("off", "auto", "kernel"),
 }
+KERNEL_ROUTES = tuple(ROUTE_MODES)  # all of them run CuTe kernels; backend: torch turns them off
 ROUTE_FLAGS = ("bf16_backbone", "compiled_force_vjp", "force_vjp_cuda_graph", "direct_step_cuda_graph")
-ROUTE_DEFAULTS: dict[str, Any] = {
-    "fused_list_attention": "auto",
-    "fused_image_lists": "auto",
-    "fused_head_gemm": "auto",
-    "double_backward": "auto",
-    "fused_norms": "off",
-    "fused_swiglu": "off",
-    "fast_weight_gradient": "off",
-    "bf16_backbone": False,
-    "compiled_force_vjp": False,
-    "force_vjp_cuda_graph": True,
-    "direct_step_cuda_graph": True,
-}
 
 
-def resolve_routes(model_cfg: Any) -> dict[str, Any]:
-    """The ``model.routes`` block with its defaults, validated: an unknown key or value is refused, naming the allowed set."""
+def route_defaults(
+    *, direct_forces: bool = True, high_precision: bool = False, finetune: bool = False
+) -> dict[str, Any]:
+    """The routes of ``backend: cute`` for a head kind and precision class: what the shipped roots train with.
+
+    Gradient heads add the fused norms (direct pre-training keeps them off) and, on the default class, the compiled force vjp.
+    The high-precision class (``bf16w`` / ``six_term``) runs without the bf16 backbone and eager: Inductor does not reproduce
+    the bf16w GEMMs' eager numerics, and compiling them is not faster. A fine-tune (``training.finetune.enabled``) keeps the
+    compiled force vjp without its CUDA graph: with most parameters frozen, the graph's memory pool keeps a tensor it does not
+    track."""
+    compiled_vjp = not direct_forces and not high_precision
+    return {
+        "fused_list_attention": "auto",
+        "fused_image_lists": "auto",
+        "fused_head_gemm": "auto",
+        "double_backward": "auto",
+        "fused_norms": "off" if direct_forces and not high_precision else "auto",
+        "fused_swiglu": "auto",
+        "fast_weight_gradient": "off",
+        "bf16_backbone": not high_precision,
+        "compiled_force_vjp": compiled_vjp,
+        "force_vjp_cuda_graph": not (finetune and compiled_vjp),
+        "direct_step_cuda_graph": True,
+    }
+
+
+ROUTE_DEFAULTS: dict[str, Any] = route_defaults()  # direct heads, default class
+# the routes that run torch.compile; backend: torch defaults them off
+COMPILED_ROUTES = ("compiled_force_vjp", "force_vjp_cuda_graph", "direct_step_cuda_graph")
+
+
+def resolve_routes(model_cfg: Any, *, finetune: bool = False) -> dict[str, Any]:
+    """The ``model.routes`` block resolved: ``backend``'s routes for the model's head kind (``direct_forces``), precision class
+    (:func:`high_precision_line`) and ``finetune`` (``training.finetune.enabled``: :func:`finetune_enabled`), then the per-route
+    overrides. An unknown key or value is refused, naming the allowed set; so
+    is a kernel route turned on under ``backend: torch``. ``backend: torch`` also runs eager (:data:`COMPILED_ROUTES` off); an
+    explicit true turns one back on."""
     raw = _plain(model_cfg.get("routes") if hasattr(model_cfg, "get") else None) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"model.routes must be a mapping, got {type(raw).__name__}")
-    allowed = sorted([*ROUTE_MODES, *ROUTE_FLAGS])
+    raw = dict(raw)
+    allowed = sorted(["backend", *ROUTE_MODES, *ROUTE_FLAGS])
     unknown = sorted(set(raw) - set(allowed))
     if unknown:
         raise ValueError(f"unknown model.routes key(s) {unknown}; allowed: {allowed}")
-    out = dict(ROUTE_DEFAULTS)
+    backend = str(raw.pop("backend", None) or "cute")
+    if backend not in ROUTE_BACKENDS:
+        raise ValueError(f"model.routes.backend must be one of {ROUTE_BACKENDS}, got {backend!r}")
+    get = model_cfg.get if hasattr(model_cfg, "get") else lambda k, d=None: d
+    out = route_defaults(
+        direct_forces=bool(get("direct_forces", True)),
+        high_precision=high_precision_line(model_cfg),
+        finetune=finetune,
+    )
+    if backend == "torch":
+        # every kernel route off, and eager: torch.compile of the reference path (the step graph, the force vjp) takes tens of
+        # minutes per shape
+        out.update(dict.fromkeys(KERNEL_ROUTES, "off"))
+        out.update(dict.fromkeys(COMPILED_ROUTES, False))
     for key, value in raw.items():
+        if value is None:  # null: the backend's default (the model group lists every key so a plain override composes)
+            continue
         if key in ROUTE_MODES:
-            mode = "off" if value in (None, False) else str(value)
+            mode = "off" if value is False else str(value)
             if mode not in ROUTE_MODES[key]:
                 raise ValueError(f"model.routes.{key} must be one of {ROUTE_MODES[key]}, got {value!r}")
+            if backend == "torch" and mode not in ("off", "reference"):
+                raise ValueError(
+                    f"model.routes.{key}: {mode} runs a CuTe kernel, and model.routes.backend is torch (every kernel route off); "
+                    f"use model.routes.backend: cute, or drop the {key} override"
+                )
             out[key] = mode
         else:
             if not isinstance(value, bool):
@@ -497,6 +547,34 @@ def _model_opt(model_cfg: DictConfig, key: str, default: Any) -> Any:
     """
     value = model_cfg.get(key)
     return default if value is None else value
+
+
+# dataset names a release file of an older generation used, and the name the configs use now
+RENAMED_DATASETS = {"omol_relax_v7": "omol_relax"}
+
+
+def check_dataset_maps(run_cfg: DictConfig) -> None:
+    """Every dataset the resolved ``head_group_datasets`` names must be in ``data.dataset_order``: the model refuses the build
+    otherwise (``data.dataset_embedding_groups`` may name datasets a root does not train; the model ignores those). The error
+    names the dataset, and when the order holds the older name of a renamed dataset, the file generation these configs need."""
+    order = {str(d) for d in run_cfg.data.dataset_order}
+    maps = {"model.head_group_datasets / head_group_slots": resolve_head_group_datasets(run_cfg) or {}}
+    old = {new: o for o, new in RENAMED_DATASETS.items() if o in order}
+    problems = []
+    for where, mapping in maps.items():
+        unknown = sorted(str(d) for d in mapping if str(d) not in order)
+        if not unknown:
+            continue
+        msg = f"{where} names dataset(s) {unknown}, which are not in data.dataset_order"
+        hints = [
+            f"the dataset order has {old[d]!r}, the name a release file of an older generation uses for {d!r}: use a current "
+            f"release file (dataset {d!r}), or a chi version whose configs name {old[d]!r}"
+            for d in unknown
+            if d in old
+        ]
+        problems.append(msg + (f"; {'; '.join(hints)}" if hints else ""))
+    if problems:
+        raise ValueError("; ".join(problems) + f" (data.dataset_order: {sorted(order)})")
 
 
 def resolve_head_group_datasets(run_cfg: DictConfig) -> dict[str, list[int]] | None:
@@ -647,7 +725,7 @@ def make_model_config(run_cfg: DictConfig, *, trainer: str = "toolkit") -> dict[
         raise ValueError(
             f"Unknown training.precision.policy {policy!r}; expected one of {sorted(_PRECISION_POLICIES)}."
         )
-    routes = resolve_routes(model_cfg)
+    routes = resolve_routes(model_cfg, finetune=finetune_enabled(run_cfg))
     if policy == BF16_BACKBONE_FP32_RESIDUAL:
         raise ValueError(
             "training.precision.policy=bf16-backbone-fp32-residual is replaced by model.routes.bf16_backbone: true "
@@ -657,7 +735,7 @@ def make_model_config(run_cfg: DictConfig, *, trainer: str = "toolkit") -> dict[
     precision_policy = (
         BF16_BACKBONE_FP32_RESIDUAL if routes["bf16_backbone"] else (policy if policy in _MODEL_POLICIES else FP32)
     )
-    return dict(  # noqa: C408 (keyword list mirrors the construction fields)
+    fields = dict(  # noqa: C408 (keyword list mirrors the construction fields)
         hidden_size=model_cfg.hidden_size,
         intermediate_size=model_cfg.intermediate_size,
         num_hidden_layers=model_cfg.num_hidden_layers,
@@ -766,6 +844,52 @@ def make_model_config(run_cfg: DictConfig, *, trainer: str = "toolkit") -> dict[
         max_num_samples_per_batch=packing_cfg.max_samples_per_batch,
         fixed_num_packs=packing_cfg.fixed_num_packs,
     )
+    if routes["bf16_backbone"]:
+        gap = bf16_backbone_layout_gap(fields)
+        if gap is not None:
+            if (_plain(model_cfg.get("routes")) or {}).get("bf16_backbone") is not None:
+                raise ValueError(
+                    f"model.routes.bf16_backbone: true needs the fused list attention layout, and this model is outside it: {gap}; "
+                    "set model.routes.bf16_backbone: false, or leave it null (the default follows the layout)"
+                )
+            fields["routes"] = {**routes, "bf16_backbone": False}
+            fields["precision_policy"] = policy if policy in _MODEL_POLICIES else FP32
+    check_dataset_maps(run_cfg)  # last: the other refusals keep their precedence
+    return fields
+
+
+def finetune_enabled(run_cfg: Any) -> bool:
+    """Whether the run is a fine-tune (``training.finetune.enabled``)."""
+    ft = ((run_cfg.get("training") or {}) if hasattr(run_cfg, "get") else {}).get("finetune")
+    return bool(ft is not None and ft.get("enabled", False))
+
+
+def run_routes(run_cfg: DictConfig) -> dict[str, Any]:
+    """The routes a run trains with: :func:`resolve_routes` with the run's fine-tune default and the model layout rule of
+    :func:`make_model_config` (needs the model package)."""
+    return make_model_config(run_cfg)["routes"]
+
+
+def bf16_backbone_layout_gap(fields: dict[str, Any]) -> str | None:
+    """Why the model of ``fields`` (:func:`make_model_config`'s output) cannot run the bf16 backbone, or ``None``. The backbone
+    covers the fused list attention layout only (head cutoff groups, the radial gate, the v3 list layer: the model package's
+    list-layer contract); ``model.routes.bf16_backbone`` defaults to false outside it."""
+    from nvalchemi_models.models.chi import ChiConfig
+    from nvalchemi_models.models.chi._settings import ChiSettings
+    from nvalchemi_models.models.chi.training import ChiRuntimeOptions
+
+    # the construction fields and the run-time options (the contract reads both: lattice_max_neighbors is run-time)
+    skip = ("heads", "precision_policy", "routes")
+    construction = {k: v for k, v in fields.items() if k in ChiConfig.model_fields and k not in skip}
+    runtime = {
+        k: v for k, v in fields.items() if k in ChiRuntimeOptions.model_fields and v is not None
+    }  # None = default
+    settings = ChiSettings(**construction, **runtime)
+    if settings.head_cutoff_caps is None:
+        return (
+            "the model has no head cutoff groups (model.head_cutoff_caps: null), so it runs the dense torch attention"
+        )
+    return settings.list_attn_contract_violation()
 
 
 def _attn_cutoff_delta(model_cfg: DictConfig) -> float:
@@ -790,6 +914,42 @@ def check_site_paths(run_cfg: Any) -> None:
             f"the site paths are not set: {', '.join(missing)}. Copy configs/chi/cluster/example.yaml to configs/chi/cluster/<name>.yaml, "
             "fill the two paths and select it with `cluster=<name>`, or pass cluster.data_path_full=... cluster.run_dir=... on the command line"
         )
+
+
+# Directories that live on one node: a sampler index cached there is rebuilt by every other node and by the next job on
+# another node.
+NODE_LOCAL_PREFIXES = ("/dev/shm", "/tmp", "/var/tmp", "/run")
+
+
+def check_sampler_index_cache(run_cfg: Any) -> str | None:
+    """The warning for a training run whose sampler index is not cached across runs, or ``None``; logged on rank 0.
+
+    ``data.packing.index_cache_dir`` null: every rank builds the epoch index inline at every start. A node-local directory
+    (``NODE_LOCAL_PREFIXES``) or the node-local staging root (``cluster.sampler_index_root``): only this node, in this boot,
+    finds it again. The persistent cache belongs on the shared filesystem (the default, ``${cluster.run_dir}/sampler_index_cache``).
+    """
+    packing = ((run_cfg.get("data") or {}).get("packing")) or {}
+    cache = packing.get("index_cache_dir")
+    staging = str((run_cfg.get("cluster") or {}).get("sampler_index_root") or "/dev/shm/sampler_index")
+    if cache in (None, "", "None"):
+        text = (
+            "data.packing.index_cache_dir is null: every rank builds the sampler index at every start and nothing is cached; "
+            "set it to a shared-filesystem directory (default ${cluster.run_dir}/sampler_index_cache)"
+        )
+    else:
+        path = os.path.normpath(os.path.abspath(str(cache)))
+        local = [
+            p for p in (*NODE_LOCAL_PREFIXES, os.path.normpath(staging)) if path == p or path.startswith(p + os.sep)
+        ]
+        if not local:
+            return None
+        text = (
+            f"data.packing.index_cache_dir={cache} is node-local ({local[0]}): other nodes and later jobs on other nodes build "
+            "the sampler index again; set it to a shared-filesystem directory (default ${cluster.run_dir}/sampler_index_cache)"
+        )
+    if os.environ.get("RANK", "0") in ("", "0"):
+        logger.warning("%s", text)
+    return text
 
 
 # ``training.toolkit``: the keys the toolkit trainer reads. Any other key is refused (a key it would not read is a silent no-op).
@@ -846,9 +1006,10 @@ def check_finetune_keys(run_cfg: Any) -> None:
 
 def check_finetune_exportable(run_cfg: Any) -> None:
     """Refuse at config load a ``training.finetune`` TRAINING run whose result no export tool writes (an eval-only or a ``fit_refs``
-    job trains nothing and passes): a trainable backbone (``freeze_backbone: false``: a full fine-tune of the base, which
-    ``scripts/export_finetune_variant.py`` does not export: it writes the base's backbone and the fine-tune's slot / adapter), and
-    a run without LoRA on an existing slot (``new_slot.into``: the base slots' rows are masked, so it would train nothing)."""
+    job trains nothing and passes): LoRA on a trainable backbone (``freeze_backbone: false`` is a FULL fine-tune, exported as one
+    standalone file by ``scripts/export_finetune_variant.py``; an adapter on a backbone that also trains is neither form), and a run
+    without LoRA on an existing slot with the backbone frozen (``new_slot.into``: the base slots' rows are masked, so it would train
+    nothing). The bf16 backbone rule is :func:`check_finetune_bf16_backbone` (it needs the run's effective routes)."""
     ft = (run_cfg.get("training") or {}).get("finetune")
     if ft is None or not ft.get("enabled", False):
         return
@@ -857,17 +1018,36 @@ def check_finetune_exportable(run_cfg: Any) -> None:
     ):
         return
     lora_on = bool((ft.get("lora") or {}).get("enabled", False))
-    if not bool(ft.get("freeze_backbone", True)):
+    full = not bool(ft.get("freeze_backbone", True))
+    if full and lora_on:
         raise ValueError(
-            "training.finetune.freeze_backbone=false trains the base's backbone, a full fine-tune that no export tool writes "
-            "(scripts/export_finetune_variant.py exports a new slot and / or a LoRA adapter on the frozen base): keep the "
-            "backbone frozen and train a new slot, with training.finetune.lora for an adapter."
+            "training.finetune.freeze_backbone=false with training.finetune.lora: a full fine-tune trains the whole network, a LoRA "
+            "adapter rides a frozen backbone. Set training.finetune.lora.enabled=false for a full fine-tune, or keep the backbone "
+            "frozen for a LoRA fine-tune."
         )
-    if not lora_on and ((ft.get("new_slot") or {}).get("into")):
+    if full and str(ft.get("save_mode", "adapter")) != "adapter":
+        raise ValueError(
+            "training.finetune.freeze_backbone=false needs training.finetune.save_mode=adapter: its checkpoints hold the trained "
+            "tensors and the base record that scripts/export_finetune_variant.py exports as a standalone file."
+        )
+    if not full and not lora_on and ((ft.get("new_slot") or {}).get("into")):
         raise ValueError(
             "training.finetune.new_slot.into without training.finetune.lora trains nothing (the base slots' rows are frozen): enable "
             "training.finetune.lora to adapt an existing slot, or train a new slot (new_slot.name) for a head-only fine-tune."
         )
+
+
+def check_finetune_bf16_backbone(run_cfg: Any, bf16_backbone: bool) -> None:
+    """A ``training.finetune`` run on the bf16 backbone it trains with (``bf16_backbone``: the effective route,
+    ``make_model_config(run_cfg)["routes"]``, which follows the model layout) runs, with a notice: the pre-round moves the base's
+    backbone weights to bf16 before the first step. LoRA rides the route (the model package composes ``W + scale * B @ A`` in fp32
+    and rounds it once per GEMM)."""
+    if not bf16_backbone or not finetune_enabled(run_cfg):
+        return
+    logger.warning(
+        "fine-tune on the bf16 backbone: the backbone weights are rounded to bf16 before the first step, so the run starts "
+        "near, not at, the release"
+    )
 
 
 def validate_trainer_knobs(run_cfg: DictConfig, trainer: str) -> None:
@@ -875,9 +1055,12 @@ def validate_trainer_knobs(run_cfg: DictConfig, trainer: str) -> None:
 
     Only active values raise, so every default root passes on both trainers. The knobs checked are:
 
-    * toolkit: nothing of ``training.hooks.distill`` (online hidden distillation runs on both trainers;
-      a multi-student config (ddp only) builds a composite module);
+    * toolkit: nothing of ``training.hooks.distill`` (online hidden distillation runs on both trainers); a multi-student
+      config needs ``training.toolkit.sharding: ddp`` there (the students train as one composite module), refused here so a
+      root that cannot start fails without a GPU;
     * the multi-process trainer: ``data.packing.val_fixed_num_packs`` other than ``train``, toolkit test-only).
+    * the multi-process trainer: ``training.hooks.distill.teacher_targets`` other than ``none`` with distillation on (the
+      teacher's forces / stress targets are trained by the toolkit trainer only).
       (``training.optimizer.no_decay_lr_mult`` and ``training.toolkit.qk_gain`` are not supported.)
 
     ``training.distributed.use_distributed_optimizer`` is deliberately NOT checked:
@@ -899,17 +1082,23 @@ def validate_trainer_knobs(run_cfg: DictConfig, trainer: str) -> None:
         )
     check_finetune_exportable(run_cfg)
     model_cfg = run_cfg.get("model") or {}
+    ft_routes = resolve_routes(model_cfg, finetune=True) if finetune_enabled(run_cfg) else None
     if (
-        ft is not None
-        and ft.get("enabled", False)
-        and resolve_routes(model_cfg)["compiled_force_vjp"]
-        and resolve_routes(model_cfg)["force_vjp_cuda_graph"]
-    ):
+        ft_routes is not None and ft_routes["compiled_force_vjp"] and ft_routes["force_vjp_cuda_graph"]
+    ):  # only set explicitly
         raise ValueError(
             "training.finetune with the CUDA-graphed force vjp (model.routes.force_vjp_cuda_graph=true) is not supported: with most "
             "parameters frozen the graph's memory pool keeps a tensor it does not track and the first steps fail. Set "
-            "model.routes.force_vjp_cuda_graph=false (the compiled force vjp stays on)."
+            "model.routes.force_vjp_cuda_graph=false or leave it null (a fine-tune's default; the compiled force vjp stays on)."
         )
+    hooks_distill = ((run_cfg.get("training") or {}).get("hooks") or {}).get("distill") or {}
+    if trainer == "toolkit" and hooks_distill.get("enabled", False) and len(hooks_distill.get("students") or []) > 1:
+        sharding = str(((run_cfg.get("training") or {}).get("toolkit") or {}).get("sharding", "ddp"))
+        if sharding != "ddp":
+            raise ValueError(
+                f"multi-student distillation on the toolkit trainer supports training.toolkit.sharding=ddp only (got {sharding}): "
+                "the students train as one composite module"
+            )
     bad: list[str] = []
     if trainer == "mcore":
         val_packs = ((run_cfg.get("data") or {}).get("packing") or {}).get("val_fixed_num_packs")
@@ -920,6 +1109,13 @@ def validate_trainer_knobs(run_cfg: DictConfig, trainer: str) -> None:
         ft = (run_cfg.get("training") or {}).get("finetune")
         if ft is not None and ft.get("enabled", False):
             bad.append("training.finetune.enabled (the LoRA / new-slot fine-tune is toolkit-trainer only)")
+        distill = ((run_cfg.get("training") or {}).get("hooks") or {}).get("distill") or {}
+        targets = str(distill.get("teacher_targets", "none"))
+        if distill.get("enabled", False) and targets != "none":
+            bad.append(
+                f"training.hooks.distill.teacher_targets={targets} (the teacher's forces / stress targets are toolkit-trainer "
+                "only: python -m chi.trainers.toolkit.main)"
+            )
     if bad:
         raise ValueError(
             f"knobs the {trainer} trainer would ignore are set: {bad}. Unset them (or run the other trainer)."
@@ -1010,6 +1206,10 @@ def clear_active_run_config() -> None:
 
 
 __all__ = [
+    "bf16_backbone_layout_gap",
+    "check_sampler_index_cache",
+    "finetune_enabled",
+    "run_routes",
     "build_resolved_config",
     "clear_active_run_config",
     "derive_eval_groups",
@@ -1022,6 +1222,7 @@ __all__ = [
     "resolve_entry_catalog_split",
     "resolve_precision_env",
     "resolve_routes",
+    "route_defaults",
     "run_output_dir",
     "set_active_run_config",
 ]

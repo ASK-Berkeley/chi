@@ -1,5 +1,10 @@
 # χ₀
 
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.13-blue)](pyproject.toml)
+[![Docs](https://img.shields.io/badge/docs-ask--berkeley.github.io%2Fchi-orange)](https://ask-berkeley.github.io/chi/docs/)
+[![Paper](https://img.shields.io/badge/arXiv-2612.35451-b31b1b)](https://arxiv.org/abs/2612.35451)
+
 > [!WARNING]
 > Early release for visibility. We are happy to work with the community to address any bugs or feature requests.
 
@@ -14,10 +19,16 @@
 Requires Python 3.13, [uv](https://docs.astral.sh/uv/), an NVIDIA GPU and a CUDA 13 driver.
 
 ```bash
-uv sync --extra cu13
+uv sync
 ```
 
-Megatron-Core trainer (optional): [docs/mcore.md](docs/mcore.md).
+## How to use χ₀
+
+| Your system | Do this |
+|---|---|
+| Same level of theory and chemistry as a released preset | Run the released model with the built-in MD engine ([Quick start](#quick-start)). |
+| Same as above, but the released model is too slow for your system size | Specialize a student to your system with on-policy distillation ([docs](docs/training/on-policy-distillation.md)). |
+| A new level of theory or new chemistry, with a small dataset | Fine-tune with LoRA ([LoRA](#lora-fine-tuning)). |
 
 ## Models
 
@@ -45,7 +56,7 @@ from chi.inference.toolkit import ChiToolkitModel
 potential = ChiPotential.from_checkpoint("model.safetensors", preset="omat-pbe")
 model = ChiToolkitModel(potential)
 
-atoms = bulk("Si", "diamond", a=5.43, cubic=True).repeat((3, 3, 3))  # any ASE Atoms
+atoms = bulk("Si", "diamond", a=5.43, cubic=True)  # any ASE Atoms
 batch = Batch.from_data_list([AtomicData.from_atoms(atoms)], device=potential.device)
 
 out = model(batch)
@@ -67,8 +78,10 @@ nvt.run(batch, n_steps=2000)
   (`examples/md_nve.py`).
 - Charge: `atoms.info["charge"]`. Spin multiplicity: `data.spin = torch.tensor([[2.0]])`.
 - `ChiToolkitModel(potential, check_finite=True)` raises on non-finite positions.
-- `optimized=False` runs the torch implementation instead of the CuTe kernels.
+- `backend="torch"` runs the model in plain PyTorch instead of the GPU kernels; it is slower and works on CPU and any GPU.
 - `potential.select_preset(name)` switches the preset.
+- Periodic structure on `omol`, `omol_nodisp` or `opoly`:
+  `ChiPotential.from_checkpoint(..., dense_periodic="image_sum", high_precision=True)`.
 
 ### ASE
 
@@ -81,7 +94,7 @@ from chi.inference.ase_calculator import ChiCalculator
 from chi.inference.potential import ChiPotential
 
 potential = ChiPotential.from_checkpoint("model.safetensors", preset="omat-pbe", high_precision=True)
-atoms = bulk("Si", "diamond", a=5.43, cubic=True).repeat((3, 3, 3))
+atoms = bulk("Si", "diamond", a=5.43, cubic=True)
 atoms.calc = ChiCalculator(potential)
 print(atoms.get_potential_energy(), atoms.get_forces()[0])
 ```
@@ -128,29 +141,34 @@ python examples/md_nve.py --checkpoint model.safetensors                   # Si6
 torchrun --standalone --nproc-per-node=4 examples/dd.py --checkpoint model.safetensors   # one system on 4 GPUs
 ```
 
-## Training
+## LoRA fine-tuning
 
-| Task | Config (`configs/chi/`) | Guide |
-|---|---|---|
-| LoRA fine-tuning of a released model | written by `scripts/cut_release_slot.py` | [docs/training.md](docs/training.md#lora-fine-tuning-of-a-released-model) |
-| A new level of theory on a finished model | `training.finetune.new_slot` | [docs/training.md](docs/training.md#a-new-level-of-theory) |
-| Pre-training (direct forces) | `commonchem.yaml` | [docs/training.md](docs/training.md#pre-training) |
-| Gradient fine-tuning (conservative forces) | `commonchem_gradft.yaml`, `commonchem_gradft_high_precision.yaml` | [docs/training.md](docs/training.md#gradient-fine-tuning) |
-| Distillation into smaller students | `commonchem_distill_*.yaml` | [docs/training.md](docs/training.md#distillation) |
-| Pre-training with Megatron-Core | `mcore` extra | [docs/mcore.md](docs/mcore.md) |
-
-Set the dataset root and the run directory in `configs/chi/cluster/<name>.yaml` (copy `example.yaml`) and pass
-`cluster=<name>`, or pass them directly:
+For a new level of theory or new chemistry, with a small dataset of it. Commands and settings: [docs/training/lora.md](docs/training/lora.md).
 
 ```bash
-python -m chi.trainers.toolkit.main -c configs/chi/commonchem.yaml cluster.data_path_full=/path/to/zarr/datasets cluster.run_dir=/path/to/runs
+python scripts/cut_release_slot.py <release>/model.safetensors omol <out>/omol_slot.safetensors \
+    --root-name local_omol_lora --configs configs/chi \
+    --train-store /path/to/train.zarr --val-store /path/to/val.zarr
+python -m chi.trainers.toolkit.main -c configs/chi/local_omol_lora.yaml cluster=<name>
+python scripts/export_finetune_variant.py --adapter <run>/checkpoints/iter_0003000 \
+    --out omol_lora.safetensors --name myomol --onto-release <release>/model.safetensors \
+    --cut-preset omol --variant omol_lora --theory omega_b97m_v --preset omol-lora
 ```
+
+| Task | Guide |
+|---|---|
+| LoRA fine-tuning of a released model | [docs/training/lora.md](docs/training/lora.md) |
+| A new level of theory on a finished model | [docs/training/new-theory.md](docs/training/new-theory.md) |
+| Worked example: r2SCAN on MatPES | [docs/training/lora-r2scan.md](docs/training/lora-r2scan.md) |
+| Distillation into smaller students | [docs/training/distillation.md](docs/training/distillation.md) |
+
+Set the dataset root and the run directory in `configs/chi/cluster/<name>.yaml` (copy `example.yaml`) and pass
+`cluster=<name>`, or pass them directly.
 
 Export a run to a model file: `scripts/export_checkpoint.py` ([docs/checkpoints.md](docs/checkpoints.md)).
 
 ## Coming soon
 
-- Full fine-tuning of a released model with the backbone trainable.
 - The dispersion add-back (see [Presets](#presets)).
 
 ## Test

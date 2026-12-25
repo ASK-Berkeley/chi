@@ -145,3 +145,10 @@ bench_results
 
 /scratch/
 
+
+# Documentation build
+/_build/
+
+# Link-check output
+/_lc/
+/_build_dark/

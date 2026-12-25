@@ -316,19 +316,7 @@ oc20_val_ood:
     val:
       src: ${cluster.data_path_full}/OC20/oc20_val_ood_both_r10k
       sample_n: null
-omol_relax_v2:
-  splits:
-    train:
-      src: ${cluster.data_path_full}/OMol25/omol_relax_v2_train
-    val:
-      src: ${cluster.data_path_full}/OMol25/omol_relax_v2_val
-omol_relax_v6:
-  splits:
-    train:
-      src: ${cluster.data_path_full}/OMol25/omol_relax_v6_train
-    val:
-      src: ${cluster.data_path_full}/OMol25/omol_relax_v6_val
-omol_relax_v7:
+omol_relax:
   splits:
     train:
       src: ${cluster.data_path_full}/OMol25/omol_relax_v7_train

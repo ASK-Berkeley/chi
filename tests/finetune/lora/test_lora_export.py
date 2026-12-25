@@ -157,15 +157,15 @@ def test_the_export_serves_the_variant_as_the_train_network_and_the_base_preset_
     )
     ref = _run.predictions(hp_net.potential, batch, tasks)
     hp = with_precision(model, True)
-    got = _run.served(hp, "r2scan", systems, "cpu", optimized=False)
+    got = _run.served(hp, "r2scan", systems, "cpu", backend="torch")
     for kind in ("energy", "forces"):
         rel = float((got[kind] - ref[kind]).abs().max() / ref[kind].abs().max())
         assert rel < 1e-6, (kind, rel)
     # the base preset of the exported file serves what the base checkpoint serves
     base = with_precision(ChiModel.from_checkpoint(chain["base"], device="cpu"), True)
-    e_base = _run.served(base, "pbe", systems, "cpu", optimized=False)
+    e_base = _run.served(base, "pbe", systems, "cpu", backend="torch")
     e_out = _run.served(
-        with_precision(ChiModel.from_checkpoint(str(out), device="cpu"), True), "pbe", systems, "cpu", optimized=False
+        with_precision(ChiModel.from_checkpoint(str(out), device="cpu"), True), "pbe", systems, "cpu", backend="torch"
     )
     for kind in ("energy", "forces"):
         assert torch.allclose(e_out[kind], e_base[kind], rtol=1e-6, atol=0.0), kind
@@ -228,14 +228,14 @@ def test_an_adapter_on_the_base_datasets_exports_as_a_replacing_variant(tmp_path
         final, runtime=tiny_runtime(kernel_precision="six_term", linear_gemm_impl="bf16w"), weights="raw"
     )
     ref = _run.predictions(hp_net.potential, _run.to_batch(systems, cfg, "ds_b", n_pack=16), run.tasks)
-    got = _run.served(with_precision(model, True), "pbe-ft", systems, "cpu", optimized=False)
+    got = _run.served(with_precision(model, True), "pbe-ft", systems, "cpu", backend="torch")
     for kind in ("energy", "forces"):
         assert float((got[kind] - ref[kind]).abs().max() / ref[kind].abs().max()) < 1e-6, kind
     e_base = _run.served(
-        with_precision(ChiModel.from_checkpoint(base, device="cpu"), True), "pbe", systems, "cpu", optimized=False
+        with_precision(ChiModel.from_checkpoint(base, device="cpu"), True), "pbe", systems, "cpu", backend="torch"
     )
     e_out = _run.served(
-        with_precision(ChiModel.from_checkpoint(str(out), device="cpu"), True), "pbe", systems, "cpu", optimized=False
+        with_precision(ChiModel.from_checkpoint(str(out), device="cpu"), True), "pbe", systems, "cpu", backend="torch"
     )
     assert all(torch.equal(e_out[k], e_base[k]) for k in ("energy", "forces"))
     assert any(not torch.equal(got[k], e_base[k]) for k in ("energy",))  # the adapter moved the served energy
@@ -271,7 +271,7 @@ def test_the_merged_export_of_a_release_base_is_format_1(chain, tmp_path):
     ref = _run.predictions(
         hp_net.potential, _run.to_batch(systems, chain["ext"], "ds_r", n_pack=16), chain["run"].tasks
     )
-    got = _run.served(with_precision(model, True), None, systems, "cpu", optimized=False, dataset="ds_r")
+    got = _run.served(with_precision(model, True), None, systems, "cpu", backend="torch", dataset="ds_r")
     for kind in ("energy", "forces"):
         assert float((got[kind] - ref[kind]).abs().max() / ref[kind].abs().max()) < 1e-5, (
             kind
@@ -313,7 +313,7 @@ def test_the_ema_export_serves_the_ema_shadow(chain, tmp_path):
     batch = _run.to_batch(systems, chain["ext"], "ds_r", n_pack=16)
     ref = {w: _run.predictions(rebuild_train_model(ema_dir, runtime=runtime, weights=w)[0].potential, batch, chain["run"].tasks)
            for w in ("ema", "raw")}  # fmt: skip
-    got = _run.served(with_precision(ChiModel.from_checkpoint(out, device="cpu"), True), None, systems, "cpu", optimized=False,
+    got = _run.served(with_precision(ChiModel.from_checkpoint(out, device="cpu"), True), None, systems, "cpu", backend="torch",
                       dataset="ds_r")  # fmt: skip
     for kind in ("energy", "forces"):
         scale = ref["ema"][kind].abs().max()
@@ -417,7 +417,7 @@ def test_a_new_slot_without_lora_exports_as_a_head_only_variant_serving_the_trai
         head_only["final"], runtime=tiny_runtime(kernel_precision="six_term", linear_gemm_impl="bf16w"), weights="raw"
     )
     ref = _run.predictions(hp_net.potential, batch, run.tasks)
-    got = _run.served(with_precision(model, True), "r2scan", systems, "cpu", optimized=False)
+    got = _run.served(with_precision(model, True), "r2scan", systems, "cpu", backend="torch")
     for kind in ("energy", "forces"):
         rel = float((got[kind] - ref[kind]).abs().max() / ref[kind].abs().max())
         assert rel < 1e-6, (kind, rel)
@@ -427,7 +427,7 @@ def test_a_new_slot_without_lora_exports_as_a_head_only_variant_serving_the_trai
         for n, p in zeroed.potential.named_parameters():
             if n.startswith("heads.") and n.rsplit(".", 1)[-1] in ("down_W", "down_b") and p.shape[0] == 2:
                 p[1].zero_()
-    bad = _run.served(with_precision(zeroed, True), "r2scan", systems, "cpu", optimized=False)
+    bad = _run.served(with_precision(zeroed, True), "r2scan", systems, "cpu", backend="torch")
     assert float((bad["energy"] - ref["energy"]).abs().max() / ref["energy"].abs().max()) > 1e-3
 
 
@@ -444,8 +444,11 @@ def test_finetune_runs_no_tool_exports_are_refused_at_config_load():
 
     check_finetune_exportable(cfg(new_slot={"name": "r2"}))  # head-only new slot: exported by export_finetune_variant
     check_finetune_exportable(cfg(lora={"enabled": True}, new_slot={"into": "pbe"}))  # an adapter on an existing slot
-    with pytest.raises(ValueError, match="no export tool writes"):
-        check_finetune_exportable(cfg(freeze_backbone=False, new_slot={"name": "r2"}))
+    check_finetune_exportable(
+        cfg(freeze_backbone=False, new_slot={"name": "r2"})
+    )  # a full fine-tune: a standalone file
+    with pytest.raises(ValueError, match="LoRA adapter rides a frozen backbone"):
+        check_finetune_exportable(cfg(freeze_backbone=False, lora={"enabled": True}, new_slot={"name": "r2"}))
     with pytest.raises(ValueError, match="trains nothing"):
         check_finetune_exportable(cfg(new_slot={"into": "pbe"}))
     eval_only = cfg(new_slot={"into": "pbe"})

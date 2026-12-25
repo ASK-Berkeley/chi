@@ -44,16 +44,9 @@ from nvalchemi.hooks._context import TrainContext
 from nvalchemi.training._stages import TrainingStage
 
 from chi.export.serving_metadata import config_record, recall_source, remember_source
-from chi.trainers.shared.checkpoint_layout import (
-    checkpoint_name,
-    join_student_state,
-    join_train_state,
-    optimizer_groups_record,
-    optimizer_layout_tag,
-    split_student_state,
-    split_train_state,
-    student_potential_prefix,
-)
+
+# the module, not its names: checkpoint_layout imports hooks._models, so either module may be imported first
+from chi.trainers.shared import checkpoint_layout as _layout
 from chi.trainers.shared.checkpoint_retention import (
     MARKER,
     megatron_iter_dirs,
@@ -161,9 +154,9 @@ def _gather_optimizer_states(optimizers: list[Any]) -> list[dict[str, Any]]:
 
 def _layout_record(optimizers: list[Any], model: torch.nn.Module) -> dict[str, Any]:
     """The checkpoint's ``optimizer_layout`` tag (first optimizer) and every optimizer's groups by checkpoint name."""
-    groups = [optimizer_groups_record(opt, model) for opt in optimizers]
+    groups = [_layout.optimizer_groups_record(opt, model) for opt in optimizers]
     kinds = [g["kind"] for g in groups[0]] if groups and groups[0] is not None else []
-    tag = optimizer_layout_tag(kinds) if kinds and None not in kinds else None
+    tag = _layout.optimizer_layout_tag(kinds) if kinds and None not in kinds else None
     return {"optimizer_layout": tag, "optimizer_groups": groups}
 
 
@@ -303,7 +296,8 @@ class CheckpointHook:
 
     ZeRO-1 optimizers: with ``zero1_slices`` (default) every rank writes its own optimizer slice next to ``state.pt``
     (``optim_rank*.pt``; no collective, the resume needs the same world size); without it the shards consolidate onto
-    rank 0 and ``state.pt`` holds the full optimizer state (resumable at any world size). Plain optimizers always use
+    rank 0 and ``state.pt`` holds the full optimizer state (resumable under another sharding; every checkpoint resumes
+    only at the save-time DP world size, the data position being per rank). Plain optimizers always use
     the consolidated layout.
     Dataloader position = ``batch_count`` (PER-RANK) * ``dp_world_size`` (save-time DP world size) = the stream's GLOBAL
     ``start_global_batch`` offset.
@@ -413,7 +407,7 @@ class CheckpointHook:
         """
         students = self.chi_model if isinstance(self.chi_model, Mapping) else None
         if students is not None:
-            potential, other = split_student_state(model.state_dict(), list(students))
+            potential, other = _layout.split_student_state(model.state_dict(), list(students))
             if self.adapter_only is None:
                 for name, holder in students.items():
                     holder.potential.load_state_dict(potential[name])
@@ -421,17 +415,17 @@ class CheckpointHook:
             else:
                 trainable = {n for n, p in model.named_parameters() if p.requires_grad}
                 potential = {
-                    name: {k: v for k, v in sd.items() if student_potential_prefix(name) + k in trainable}
+                    name: {k: v for k, v in sd.items() if _layout.student_potential_prefix(name) + k in trainable}
                     for name, sd in potential.items()
                 }
                 other = {k: v for k, v in other.items() if k in trainable}
             return potential, other
-        potential, other = split_train_state(model.state_dict())
+        potential, other = _layout.split_train_state(model.state_dict())
         if self.adapter_only is None and self.chi_model is not None:
             self.chi_model.potential.load_state_dict(potential)
             potential = self.chi_model.potential.state_dict()
         if self.adapter_only is not None:
-            trainable = {checkpoint_name(n) for n, p in model.named_parameters() if p.requires_grad}
+            trainable = {_layout.checkpoint_name(n) for n, p in model.named_parameters() if p.requires_grad}
             potential = {k: v for k, v in potential.items() if k in trainable}
             other = {k: v for k, v in other.items() if k in trainable}
         return potential, other
@@ -563,7 +557,7 @@ def _load_optimizer_state(
     equal the live ones. Works for plain optimizers and for a ZeRO-1 optimizer's consolidated state. Returns the saved
     layout (for the scheduler remap), ``None`` when unknown.
     """
-    live_layout = optimizer_groups_record(opt, model)
+    live_layout = _layout.optimizer_groups_record(opt, model)
     saved_groups = opt_state["param_groups"]
     if saved_layout is None:
         saved_sizes = [len(g["params"]) for g in saved_groups]
@@ -601,7 +595,7 @@ def _load_zero1_slice(
             "a ZeRO-1 rank-slice checkpoint needs training.toolkit.sharding=zero1 to resume "
             f"(got {type(opt).__name__}); only the consolidated format resumes under another sharding."
         )
-    live_layout = optimizer_groups_record(opt, model)
+    live_layout = _layout.optimizer_groups_record(opt, model)
     saved_groups = opt_state["param_groups"]
     if saved_layout is None:
         saved_sizes = [len(g["params"]) for g in saved_groups]
@@ -971,7 +965,8 @@ def restore_strategy_state(
             raise ValueError(
                 f"{iter_dir} holds ZeRO-1 optimizer slices for world size {dp_world_size}; resuming at "
                 f"{get_world_size()} is not possible (each rank reads the slice it wrote). Resume at the saved world "
-                "size, or save with zero1_slices=false (the consolidated format resumes at any world size)."
+                "size: every checkpoint resumes only there (the data position is per rank). zero1_slices=false saves "
+                "the consolidated format, which also resumes under another training.toolkit.sharding."
             )
         slice_dir = iter_dir
         warm_start = False
@@ -985,7 +980,7 @@ def restore_strategy_state(
     per_student = bool(potential) and all(isinstance(v, Mapping) for v in potential.values())
 
     def joined(net: Any) -> dict[str, Any]:
-        return join_student_state(net, other) if per_student else join_train_state(net, other)
+        return _layout.join_student_state(net, other) if per_student else _layout.join_train_state(net, other)
 
     if adapter is None:
         if chi_model is not None:

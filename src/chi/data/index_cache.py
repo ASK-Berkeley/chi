@@ -36,6 +36,7 @@ import numpy as np
 
 __all__ = [
     "SharedIndexUnavailable",
+    "cache_key_fields",
     "compute_cache_key",
     "dataset_reader_fingerprint",
     "epoch_base_seed",
@@ -82,7 +83,13 @@ class _SharedBatchIndex:
 
 
 def compute_cache_key(run_cfg: Any, split: str) -> str:
-    """Stable hash of everything that determines the epoch index for ``split``.
+    """Stable hash of :func:`cache_key_fields`: the name of the cache entry for ``split``."""
+    blob = json.dumps(cache_key_fields(run_cfg, split), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def cache_key_fields(run_cfg: Any, split: str) -> dict[str, Any]:
+    """Everything that determines the epoch index for ``split`` (hashed by :func:`compute_cache_key`).
 
     Mixture (datasets + ratios), packing budgets, base seed. On-disk data is NOT
     hashed; instead each build stamps ``meta.json`` with ``num_virtual`` plus the
@@ -112,8 +119,7 @@ def compute_cache_key(run_cfg: Any, split: str) -> str:
         subsample = train_subsample_from_config(run_cfg)
         if subsample is not None:
             payload["subsample"] = {"frac": subsample[0], "seed": subsample[1]}
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
+    return payload
 
 
 def dataset_reader_fingerprint(dataset: Any) -> dict[str, Any]:

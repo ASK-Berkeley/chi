@@ -47,6 +47,10 @@ shape rather than widening ``atom_u8`` for two splits.
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
+from typing import Any
+
 
 __all__ = [
     "D3_CORRECTION_ATOM_F32",
@@ -66,6 +70,7 @@ __all__ = [
     "EMITTED_FIELD_LEVELS",
     "ENERGY",
     "PACKED_DEFAULTS",
+    "resolve_attr",
     "STORE_FORMAT_VERSION",
     "SYSTEM_F32",
     "SYSTEM_F32_COLUMNS",
@@ -148,15 +153,45 @@ D3_CORRECTION_SYSTEM_F64_COLUMNS: tuple[tuple[str, int, int], ...] = (
 )
 D3_CORRECTION_ATOM_F32_WIDTH = 3
 D3_CORRECTION_SYSTEM_F64_WIDTH = 7
-# Attribute names of the on-disk dataset format; renaming them breaks every existing dataset.
-STORE_VERSION_ATTR = "ngnp_store_version"  # on-disk name
-COLUMNS_ATTR = "ngnp_columns"  # on-disk name
-ALL_ACTIVE_ATTR = "ngnp_all_active"  # on-disk name
-KNOBS_ATTR = "ngnp_knobs"  # on-disk name
-D3_CORRECTION_ATTR = "ngnp_d3_correction"  # on-disk name
+# Attribute names of the on-disk dataset format (what the writer emits). Read: STORE_VERSION_ATTR (the seal + format
+# version), ALL_ACTIVE_ATTR (dense stores only), COLUMNS_ATTR (cross-checked against the column spans above),
+# D3_CORRECTION_ATTR (only for d3_correction="subtract"). KNOBS_ATTR records the writer settings and is informational.
+# Zarr v3 keeps its own metadata (``zarr_format``, ``node_type``) outside the user attributes, so the bare names cannot
+# collide with it. The reader finds each attribute through :func:`resolve_attr`, which also accepts a ``<word>_`` prefix.
+STORE_VERSION_ATTR = "store_version"
+COLUMNS_ATTR = "columns"
+ALL_ACTIVE_ATTR = "all_active"
+KNOBS_ATTR = "knobs"
+D3_CORRECTION_ATTR = "d3_correction"
 D3_CORRECTION_MODES = ("keep", "subtract")
 
 PACKED_DEFAULTS: dict[str, float] = {
     "stress": float("nan"),
     "spin": 1.0,
 }
+
+
+_MISSING = object()
+
+
+def resolve_attr(attrs: Mapping[str, Any], name: str, default: Any = _MISSING, *, store: Any = None) -> Any:
+    """Value of the store attribute ``name``, stored bare or with one ``<word>_`` prefix (``re.compile(r"^(?:[a-z0-9]+_)?name$")``).
+
+    Two keys matching the same name must hold equal values, otherwise the store is ambiguous and a ``ValueError`` names both keys.
+    A missing attribute returns ``default`` when one is given, else raises ``ValueError`` naming the bare ``name``.
+    """
+    pat = re.compile(rf"^(?:[a-z0-9]+_)?{re.escape(name)}$")
+    keys = [k for k in attrs if isinstance(k, str) and pat.match(k)]
+    if not keys:
+        if default is not _MISSING:
+            return default
+        where = f"Zarr store {store!r}" if store is not None else "Zarr store"
+        raise ValueError(f"{where} has no {name!r} attribute (required).")
+    first = attrs[keys[0]]
+    for k in keys[1:]:
+        if attrs[k] != first:
+            raise ValueError(
+                f"Zarr store {store!r} carries conflicting values for {name!r}: "
+                f"{keys[0]!r} = {first!r} but {k!r} = {attrs[k]!r}."
+            )
+    return first

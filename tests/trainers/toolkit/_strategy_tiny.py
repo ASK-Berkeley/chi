@@ -13,6 +13,7 @@ from nvalchemi.data import AtomicData
 from nvalchemi.training import OptimizerConfig, TrainingStrategy
 from omegaconf import OmegaConf
 
+from chi.config.runconfig import ROUTE_DEFAULTS
 from chi.trainers.toolkit.hooks import build_hooks
 from chi.trainers.toolkit.losses import build_stacked_loss_fn
 from chi.trainers.toolkit.main import _prepare_network
@@ -89,7 +90,8 @@ def assemble(
     ``hooks`` replaces the ``build_hooks`` list (tests that pin one hook's behaviour name their hooks); ``extra_hooks`` are
     appended to it (registered last, after the checkpoint hook).
     """
-    _prepare_network(model, {}, "cpu", 0, eval_only=False)
+    # the tiny network is the dense-attention layout, which the bf16 backbone route does not cover: the shipped roots' default is off here
+    _prepare_network(model, {"routes": {**ROUTE_DEFAULTS, "bf16_backbone": False}}, "cpu", 0, eval_only=False)
     setup = toolkit_optimizer_setup(model, run_cfg.training)
     loss_fn = build_stacked_loss_fn(model)
     if hooks is None:

@@ -59,7 +59,7 @@ optimizer:
   lr_decay_samples: null    # decay period in samples (batch-size invariant)
 
 precision:
-  policy: fp32   # "fp32" | "fp32-with-bf16-attn-mlp" (scoped: attn kernel + MLP body, both trainers) | "bf16" (toolkit-only whole-stream autocast)
+  policy: fp32   # "fp32" | "fp32-with-bf16-attn-mlp" (scoped: attn kernel + MLP body, toolkit trainer) | "bf16" (toolkit-only whole-stream autocast)
   # TE lives on model.use_transformer_engine (per-backbone); do not duplicate here.
   tf32: false
                  # ("highest" + NVIDIA_TF32_OVERRIDE=0, the only switch TE's GEMMs honor, see chi.trainers.shared.tf32).
@@ -127,6 +127,8 @@ finetune:
   enabled: false
   base:
     checkpoint: null  # the base model: a native checkpoint file
+    release: null     # the release file the base was cut from (scripts/cut_release_slot.py writes it): the export's preset / identity
+    preset: null      # the release preset the base was cut for
   lora:
     enabled: false        # true needs save_mode adapter (a full save raises at config load)
     rank: 16
@@ -139,14 +141,15 @@ finetune:
                           # model (debugging), exported only by export_checkpoint.py --weights raw (as a plain file of the
                           # extended model: no variant / preset of its own; --weights ema refuses: the EMA shadow covers only the
                           # trainable tensors). Needs checkpoint.format=single_file
-  freeze_backbone: true   # false (a full fine-tune of the base) is refused at config load: no export tool writes it
+  freeze_backbone: true   # false: a FULL fine-tune (backbone + the served slot train; no LoRA; base = a cut_release_slot.py cut),
+                          # exported by export_finetune_variant.py as one standalone file serving one preset
   new_slot:               # the NEW level of theory: ONE slot, shared by `datasets` (see chi.config.finetune)
     name: null
     datasets: []          # new dataset names (their data.catalog / data.mixture entries are the run config's own)
     periodic: false       # true: the dense 30 A head group stays off for them (head_group_datasets [0])
     stress: null          # null = follow model.regress_stress
     stats: {}             # <ds>: {mean, std}  the slot's own energy normalizer
-    element_refs: {}      # <ds>: 120 floats | path to a .json list / {Z: value}
+    element_refs: {}      # <ds>: 110 floats | path to a .json list / {Z: value}
     embedding_group: null # default: the slot name (or a {dataset: group} map)
     embedding_init_from: null  # a BASE embedding group name (e.g. pbe_omat): the NEW embedding rows start as a copy of its trained row
     ref_groups: {}        # {group: [datasets]} for fit_refs: the members share ONE least-squares reference vector (pooled train frames)
@@ -163,7 +166,8 @@ finetune:
 
 hooks:
   # A FRESH run starts from this native checkpoint file's weights (model.safetensors), on both trainers.
-  # Fresh-run only: a resume with it set raises. null = each trainer's own init.
+  # Fresh-run only: with training.checkpoint.load also set (a resume), the checkpoint wins and this is ignored (logged).
+  # null = each trainer's own init.
   init_from_checkpoint: null
   # Toolkit trainer: per-module gradient-norm diagnostics from the clip hook (rank 0 log line
   # 'grad_norm_by_module ...' every diag_interval steps and on any step whose total norm exceeds
@@ -171,26 +175,9 @@ hooks:
   grad_clip:
     diag_interval: 0
     diag_ratio: 4.0
-  # Per-layer CUDA graphs (multi-process trainer only; the toolkit path ignores
-  # this block). OFF by default.
-  #
-  # impl: none | local. "local" captures each whole Chi decoder layer via the framework's
-  #   CudaGraphManager, which is the granularity that matters -- the forward is
-  #   host-dispatch-bound and most of that host cost is the decoder stack.
-  #   "transformer_engine" is deliberately NOT offered for training: its
-  #   _discover_layers resolves the decoder with get_attr_wrapped_model(chunk,
-  #   'decoder'), which unwraps `.module` only, while Chi holds the backbone at
-  #   the model's ``.model`` -- so it finds zero layers and silently no-ops.
-  # scope: null/[] == capture the whole layer. Sub-layer scopes (attn, mlp, ...) are
-  #   the wrong granularity here and are only useful for debugging.
-  # warmup_steps: the framework's own capture warmup.
-  #
-  # REQUIRES training.batch.num_microbatches=1 (enforced, loudly). Chi publishes the
-  # per-layer distance-bias tables as mutable ATTRIBUTES rather than forward
-  # args, so the framework's replay never copies them; the multi-process model's _stable_geometry instead
-  # copies them into a persistent buffer whose address capture bakes in. That single
-  # shared buffer is only safe when backward(k) finishes before forward(k+1) starts,
-  # which is exactly what num_microbatches==1 guarantees.
+  # Megatron's per-layer CUDA graphs: not supported (the Chi network has no Megatron TransformerBlock layers to capture);
+  # impl other than none raises. scope and warmup_steps are unused. The network's own graph routes are
+  # model.routes.direct_step_cuda_graph / force_vjp_cuda_graph (toolkit trainer; left out under Megatron).
   cuda_graphs:
     impl: none
     scope: null
@@ -299,6 +286,9 @@ toolkit:
   # ddp | zero1 (ddp + ZeroRedundancyOptimizer: optimizer state partitioned, params
   # and grads still replicated; leaves forward and backward untouched, so a gradient /
   sharding: ddp
+  # NCCL watchdog timeout in minutes (null = torch's 10): a cold kernel compile in the first steps can keep one rank away from the
+  # gradient all-reduce for longer than 10 min while the others wait in it
+  pg_timeout_min: 90
   # DDP gradient bucket size in MB (null = torch's 25). The gradient head's compiled split
   # delivers all gradients at the end of its backward, so large buckets cost no overlap and
   # move the all-reduce off NCCL's low-latency protocol (hooks/ddp.py).

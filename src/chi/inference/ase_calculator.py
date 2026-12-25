@@ -4,8 +4,8 @@
 ``energy`` / ``free_energy`` (eV), ``forces`` (eV/Angstrom) and, for a fully periodic structure on a model with a stress head,
 ``stress`` as ASE Voigt 6 (xx, yy, zz, yz, xz, xy; eV/Angstrom^3, the sign ASE uses: positive is tensile).
 
-Charge and spin come from ``atoms.info["charge"]`` and ``atoms.info["spin"]``, or from the constructor defaults. ``spin`` here is the
-spin MULTIPLICITY (2S + 1, the convention of ASE-facing calculators such as fairchem's), converted to the model's public 2S.
+Charge and spin come from ``atoms.info["charge"]`` and ``atoms.info["spin"]``, or from the constructor defaults. ``spin`` is the
+spin MULTIPLICITY (2S + 1, the convention of ASE-facing calculators such as fairchem's), the same as ``SystemInput.multiplicity``.
 """
 
 from __future__ import annotations
@@ -23,18 +23,16 @@ __all__ = ["ChiCalculator", "atoms_to_system"]
 def atoms_to_system(
     atoms, *, charge: int | None = None, multiplicity: int | None = None, dataset: str | None = None
 ) -> SystemInput:
-    """One ``ase.Atoms`` as a :class:`SystemInput` (multiplicity -> 2S)."""
+    """One ``ase.Atoms`` as a :class:`SystemInput` (``atoms.info["spin"]`` is the multiplicity 2S + 1)."""
     q = int(atoms.info.get("charge", 0) if charge is None else charge)
     m = int(atoms.info.get("spin", 1) if multiplicity is None else multiplicity)
-    if m < 1:
-        raise ValueError(f"spin multiplicity must be >= 1, got {m}")
     return SystemInput(
         atomic_numbers=torch.as_tensor(atoms.get_atomic_numbers(), dtype=torch.int64),
         positions=torch.as_tensor(np.asarray(atoms.get_positions()), dtype=torch.float32),
         cell=torch.as_tensor(np.asarray(atoms.get_cell()), dtype=torch.float32),
         pbc=torch.as_tensor(np.asarray(atoms.get_pbc()), dtype=torch.bool),
         charge=q,
-        spin=m - 1,
+        multiplicity=m,
         dataset=dataset,
     )
 
@@ -64,14 +62,43 @@ class ChiCalculator(Calculator):
         self.dataset = dataset
         self.default_charge = charge
         self.default_multiplicity = multiplicity
+        self._packed: tuple[tuple, dict[str, torch.Tensor]] | None = (
+            None  # (structure key, the mapping reused across calls)
+        )
+
+    def _mapping(self, atoms, charge, multiplicity) -> dict[str, torch.Tensor]:
+        """The Chi mapping of ``atoms``. While the atom count, species, periodicity, charge and spin stay the same, the SAME mapping
+        tensors are kept and only the positions and the cell are written into them: the model binds the caller's cell tensor, so a new
+        cell tensor every step costs a rebind of the model's plan (about 0.2 s per call), whatever the system size."""
+        key = (
+            atoms.get_atomic_numbers().tobytes(),
+            tuple(bool(x) for x in atoms.get_pbc()),
+            charge,
+            multiplicity,
+            self.dataset,
+        )
+        if self._packed is not None and self._packed[0] == key:
+            mapping = self._packed[1]
+            positions = np.asarray(atoms.get_positions())
+            cell = np.asarray(atoms.get_cell())
+            # the same check systems_to_mapping makes: the model would return an answer for a non-finite input without an error
+            if not np.isfinite(positions).all() or not np.isfinite(cell).all():
+                what = "position" if not np.isfinite(positions).all() else "cell"
+                raise ValueError(f"system 0 has a non-finite {what}")
+            mapping["positions"].copy_(torch.as_tensor(positions, dtype=torch.float32))
+            mapping["cell"].copy_(torch.as_tensor(cell, dtype=torch.float32).reshape(1, 3, 3))
+            return mapping
+        system = atoms_to_system(atoms, charge=charge, multiplicity=multiplicity, dataset=self.dataset)
+        mapping = systems_to_mapping([system], self.potential.dataset_names, self.potential.device)
+        self._packed = (key, mapping)
+        return mapping
 
     def calculate(self, atoms=None, properties=("energy", "forces"), system_changes=all_changes):
         super().calculate(atoms, properties, system_changes)
         a = self.atoms
         q = a.info.get("charge", self.default_charge)
         m = a.info.get("spin", self.default_multiplicity)
-        system = atoms_to_system(a, charge=q, multiplicity=m, dataset=self.dataset)
-        mapping = systems_to_mapping([system], self.potential.dataset_names, self.potential.device)
+        mapping = self._mapping(a, q, m)
         want_stress = "stress" in self.potential.outputs and bool(np.all(a.get_pbc()))
         outputs = ("energy", "forces", "stress") if want_stress else ("energy", "forces")
         out = self.potential.predict(mapping, outputs)

@@ -11,7 +11,7 @@
     stats:        {<ds>: {mean: .., std: ..}}   # the slot's OWN energy normalizer per dataset
     element_refs: {<ds>: [per-element floats, as data.element_refs] | path to a .json list / {Z: value} dict}
     energy: {transform: arcsinh_atom|linear, coefficient: 2.0}   (defaults)
-    forces: {coefficient: 4.0}   stress: {coefficient: 0.01}
+    forces: {coefficient: 4.0}   stress_cfg: {coefficient: 0.01}   (defaults; ``stress`` above is the on / off switch)
     embedding_group: <name> | {<ds>: <group>}   # the dataset-embedding row(s) of the new datasets (default: the slot name)
     into: <group name>           # no new slot: the datasets JOIN that existing supervision group (eval of an old slot on new data)
 
@@ -29,15 +29,25 @@ from typing import Any
 from omegaconf import DictConfig, OmegaConf, open_dict
 
 
-NUM_ELEMENTS = 120
+def _num_elements(cfg: DictConfig) -> int:
+    """The element count of the model's per-element tables (``model.max_num_elements``; the model package's default when the
+    run config does not set it): a ``{Z: value}`` element-reference dict becomes a vector of this length."""
+    n = (cfg.get("model") or {}).get("max_num_elements")
+    if n is None:
+        from nvalchemi_models.models.chi import ChiConfig
+
+        n = ChiConfig.model_fields["max_num_elements"].default
+    return int(n)
 
 
-def _refs_vector(spec: Any, where: str) -> list[float]:
+def _refs_vector(spec: Any, where: str, num_elements: int) -> list[float]:
     if isinstance(spec, str | Path):
         spec = json.loads(Path(spec).read_text())
     if isinstance(spec, dict) or OmegaConf.is_dict(spec):
-        vec = [0.0] * NUM_ELEMENTS
+        vec = [0.0] * num_elements
         for z, v in dict(spec).items():
+            if not 0 <= int(z) < num_elements:
+                raise ValueError(f"{where}: element {z} is outside the model's element table (0..{num_elements - 1})")
             vec[int(z)] = float(v)
         return vec
     vec = [float(x) for x in spec]  # the head builder checks the length against the model's element table
@@ -92,7 +102,11 @@ def new_group(cfg: DictConfig, ns: dict[str, Any] | None = None) -> dict[str, An
     if refs:
         out["energy"]["element_refs"] = {
             "default_dataset": datasets[0],
-            "refs": {d: _refs_vector(refs[d], f"new_slot.element_refs.{d}") for d in datasets if d in refs},
+            "refs": {
+                d: _refs_vector(refs[d], f"new_slot.element_refs.{d}", _num_elements(cfg))
+                for d in datasets
+                if d in refs
+            },
         }
     stress = ns.get("stress")
     if stress is None:  # follow the base stack: an EFS stack needs a stress task on EVERY slot (a NaN label is masked)

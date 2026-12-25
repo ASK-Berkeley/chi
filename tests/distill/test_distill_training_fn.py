@@ -143,6 +143,30 @@ def test_trainer_knob_validation_accepts_single_and_multi_student_distillation(t
         validate_trainer_knobs(run_cfg, trainer)
 
 
+def _distill_cfg(**distill):
+    return OmegaConf.create(
+        {"training": {"hooks": {"distill": {"enabled": True, "students": [{"name": "a"}], **distill}}}}
+    )
+
+
+def test_megatron_trainer_refuses_teacher_targets_and_names_the_toolkit_trainer():
+    with pytest.raises(ValueError, match=r"teacher_targets=forces_stress.*chi\.trainers\.toolkit\.main"):
+        validate_trainer_knobs(_distill_cfg(teacher_targets="forces_stress"), "mcore")
+
+
+@pytest.mark.parametrize(
+    "trainer,distill",
+    [
+        ("mcore", {"teacher_targets": "none"}),
+        ("mcore", {}),
+        ("mcore", {"enabled": False, "teacher_targets": "forces_stress"}),
+        ("toolkit", {"teacher_targets": "forces_stress"}),
+    ],
+)
+def test_teacher_targets_pass_where_a_trainer_uses_them(trainer, distill):
+    validate_trainer_knobs(_distill_cfg(**distill), trainer)
+
+
 def test_apply_student_shape_overrides_the_model_block_of_a_single_student_only():
     run_cfg = OmegaConf.create({"model": {"hidden_size": 8, "num_hidden_layers": 2}})
     one = DistillConfig(enabled=True, teacher_path="x", students=(("large", {"hidden_size": 16}),))

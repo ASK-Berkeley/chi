@@ -35,6 +35,7 @@ from typing import Any
 
 import numpy as np
 
+from .. import startup
 from .index_cache import (
     _FLAT_NAME,
     _META_NAME,
@@ -101,7 +102,15 @@ def _same_build(entry_dir: str, meta: dict[str, Any]) -> bool:
     return on_disk == json.loads(json.dumps(meta, sort_keys=True))
 
 
-def save_index(cache_dir: str, epoch: int, flat: np.ndarray, offsets: np.ndarray, meta: dict[str, Any]) -> str:
+def save_index(
+    cache_dir: str,
+    epoch: int,
+    flat: np.ndarray,
+    offsets: np.ndarray,
+    meta: dict[str, Any],
+    *,
+    key_fields: dict[str, Any] | None = None,
+) -> str:
     """Write ``flat_index`` / ``offsets`` / ``meta.json`` for one epoch, atomically.
 
     Safe under CONCURRENT builders: on a multi-node cache miss every node's LOCAL_RANK 0
@@ -112,8 +121,13 @@ def save_index(cache_dir: str, epoch: int, flat: np.ndarray, offsets: np.ndarray
     then rejected on every later segment. The first atomic swap wins; a writer that finds a
     complete entry already in place drops its copy (identical content), and a partial entry
     (an interrupted writer) is moved aside, never deleted in place under a reader.
+
+    ``key_fields`` (:func:`~chi.data.index_cache.cache_key_fields`) are written once to ``<cache_dir>/key.json``, so a
+    later miss can name the fields that differ from this entry.
     """
     out_dir = epoch_dir(cache_dir, epoch)
+    if key_fields is not None:
+        _write_key_fields(cache_dir, key_fields)
     tag = f"{socket.gethostname()}.{os.getpid()}"
     tmp_dir = f"{out_dir}.tmp.{tag}"
     if os.path.isdir(tmp_dir):
@@ -154,6 +168,7 @@ def load_shared_index(
     builder: Callable[[], tuple[np.ndarray, np.ndarray, dict[str, Any]]] | None = None,
     probe: bool = False,
     staging_root: str | None = None,
+    key_fields: dict[str, Any] | None = None,
 ) -> _SharedBatchIndex | None:
     """Load the precomputed epoch index into node-local storage and ``mmap`` it.
 
@@ -168,6 +183,7 @@ def load_shared_index(
     raise :class:`SharedIndexUnavailable` immediately.
 
     ``staging_root``: the node-local root (``cluster.sampler_index_root``; ``None``: :data:`DEFAULT_STAGING_ROOT`).
+    ``key_fields``: the fields the cache key hashes; saved with a built entry and compared on a miss.
 
     ``probe=True`` marks a rank-divergent COUNT PROBE: the wait fails fast after
     ``_PROBE_GRACE_S`` unless a fresh ``.building`` marker shows a builder in flight
@@ -181,24 +197,14 @@ def load_shared_index(
     failed = os.path.join(shm_dir, _FAILED_MARKER)
     building = os.path.join(shm_dir, _BUILDING_MARKER)
 
-    t0 = time.monotonic()
     if local_rank == 0:
-        _builder_prepare(cache_dir, epoch, shm_dir, num_virtual, reader_fingerprint, builder)
+        _builder_prepare(cache_dir, epoch, shm_dir, num_virtual, reader_fingerprint, builder, key_fields, root)
 
     state = _await_marker(ready, absent, failed, building, probe=probe)
     if state != "ready":
         return None
     flat = np.load(os.path.join(shm_dir, _FLAT_NAME), mmap_mode="r")
     offsets = np.load(os.path.join(shm_dir, _OFFSETS_NAME), mmap_mode="r")
-    # LOCAL_RANK 0 owns the stage, so its timing is the node-local cost (otherwise
-    # hidden behind the lazy first train step's kernel warmup).
-    if local_rank == 0:
-        print(
-            f"[chi sampler index] epoch {epoch} ready in {time.monotonic() - t0:.1f}s "
-            f"({flat.nbytes / 1024**3:.1f} GB staged to {root}, "
-            f"{offsets.shape[0] - 1:,} batches).",
-            flush=True,
-        )
     return _SharedBatchIndex(flat, offsets)
 
 
@@ -209,6 +215,8 @@ def _builder_prepare(
     num_virtual: int | None,
     reader_fingerprint: dict[str, Any] | Callable[[], dict[str, Any]] | None,
     builder: Callable[[], tuple[np.ndarray, np.ndarray, dict[str, Any]]] | None,
+    key_fields: dict[str, Any] | None = None,
+    root: str = DEFAULT_STAGING_ROOT,
 ) -> None:
     """LOCAL_RANK 0: stage arrays into node-local storage and mark the outcome.
 
@@ -236,7 +244,10 @@ def _builder_prepare(
         os.makedirs(shm_dir, exist_ok=True)
         _touch(building)
     try:
-        _stage_epoch(cache_dir, epoch, shm_dir, num_virtual, reader_fingerprint, builder)
+        # the start-up stage line: global rank 0 logs the cache decision and the seconds (chi.startup)
+        with startup.stage("sampler index", f"epoch {epoch}, cache {cache_dir}") as out:
+            _stage_epoch(cache_dir, epoch, shm_dir, num_virtual, reader_fingerprint, builder, key_fields)
+            out["detail"] = _staged_summary(shm_dir, root)
     except BaseException:
         # Best effort: if the staging dir itself is broken (makedirs failed) there
         # is nowhere to put the marker and peers fall back to the handshake timeout.
@@ -259,6 +270,7 @@ def _stage_epoch(
     num_virtual: int | None,
     reader_fingerprint: dict[str, Any] | Callable[[], dict[str, Any]] | None,
     builder: Callable[[], tuple[np.ndarray, np.ndarray, dict[str, Any]]] | None,
+    key_fields: dict[str, Any] | None = None,
 ) -> None:
     """Staging body of ``_builder_prepare``; may raise (the caller marks ``.failed``)."""
     ready = os.path.join(shm_dir, _READY_MARKER)
@@ -272,21 +284,28 @@ def _stage_epoch(
         # LOCAL_RANK 0 only, and at most once per process with a memoizing callable.
         reader_fingerprint = reader_fingerprint()
     src = epoch_dir(cache_dir, epoch)
-    if not _cache_entry_ok(src, num_virtual, reader_fingerprint):
+    problem = cache_miss_reason(cache_dir, epoch, num_virtual, reader_fingerprint, key_fields)
+    if problem is None:
+        startup.note(f"sampler index: loading from cache {src}")
+    else:
         if builder is None:
             _touch(absent)
             return
+        # every node's LOCAL_RANK 0 logs its miss (a node can miss alone, e.g. on a node-local cache dir)
         print(
-            f"[chi sampler index] cache miss for {src} (epoch {epoch}); building once on "
-            f"LOCAL_RANK 0 and persisting. This is a one-time per-node cost; "
-            f"later runs reuse the persisted index.",
+            f"[chi sampler index] building epoch {epoch} on this node ({problem}); it is saved to {src} for later runs.",
             flush=True,
         )
+        startup.note(f"sampler index: building ({problem})")
         flat, offsets, meta = builder()
         try:
-            save_index(cache_dir, epoch, flat, offsets, meta)
+            save_index(cache_dir, epoch, flat, offsets, meta, key_fields=key_fields)
         except OSError as exc:  # shared-filesystem unwritable -> stage straight to shm instead
-            print(f"[chi sampler index] could not persist to {cache_dir} ({exc}); shm only.", flush=True)
+            print(
+                f"[chi sampler index] could not save the index to {cache_dir} ({exc}); staged to this node only, "
+                "so the next run builds it again.",
+                flush=True,
+            )
             _stage_arrays_to_shm(shm_dir, flat=flat, offsets=offsets)
             _touch(ready)
             return
@@ -301,25 +320,113 @@ def _stage_epoch(
 
 
 def _cache_entry_ok(src: str, num_virtual: int | None, reader_fingerprint: dict[str, Any] | None = None) -> bool:
-    """True iff ``src`` holds a complete index matching the live dataset.
+    """True iff ``src`` holds a complete index matching the live dataset (:func:`_entry_problem` finds nothing)."""
+    return _entry_problem(src, num_virtual, reader_fingerprint) is None
+
+
+def cache_miss_reason(
+    cache_dir: str,
+    epoch: int,
+    num_virtual: int | None,
+    reader_fingerprint: dict[str, Any] | None = None,
+    key_fields: dict[str, Any] | None = None,
+) -> str | None:
+    """Why the persisted index of ``epoch`` under the keyed ``cache_dir`` cannot be used, or ``None`` when it can.
+
+    A key with nothing cached names the closest cached configuration under the same base directory and the key fields
+    that differ from it (read from each entry's ``key.json``); an entry that is there but stale names the dataset field
+    that changed.
+    """
+    if not os.path.isdir(cache_dir):
+        return _key_miss_reason(cache_dir, key_fields)
+    return _entry_problem(epoch_dir(cache_dir, epoch), num_virtual, reader_fingerprint)
+
+
+def _entry_problem(src: str, num_virtual: int | None, reader_fingerprint: dict[str, Any] | None = None) -> str | None:
+    """What makes the entry at ``src`` unusable, or ``None``.
 
     Freshness checks from ``meta.json``: total ``num_virtual`` plus the per-reader
     fingerprint (:func:`dataset_reader_fingerprint`). Legacy entries missing the
     per-reader fields are ACCEPTED with a warning on the weaker ``num_virtual``-only
     check (rebuilding a multi-10-GB index over a metadata gap isn't worth it).
     """
-    if not (os.path.exists(os.path.join(src, _FLAT_NAME)) and os.path.exists(os.path.join(src, _OFFSETS_NAME))):
-        return False
+    if not os.path.isdir(src):
+        return f"no entry for epoch {os.path.basename(src).lstrip('e')} at {src}"
+    missing = [name for name in (_FLAT_NAME, _OFFSETS_NAME) if not os.path.exists(os.path.join(src, name))]
+    if missing:
+        return f"the entry at {src} is incomplete: {', '.join(missing)} missing"
     if num_virtual is None and not reader_fingerprint:
-        return True
+        return None
     try:
         with open(os.path.join(src, _META_NAME)) as f:
             meta = json.load(f)
-    except (OSError, ValueError, json.JSONDecodeError):
-        return False
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        return f"the entry at {src} has no readable {_META_NAME} ({exc.__class__.__name__})"
     if num_virtual is not None and int(meta.get("num_virtual", -1)) != int(num_virtual):
-        return False
-    return _fingerprint_matches(meta, reader_fingerprint, os.path.join(src, _META_NAME))
+        return f"the dataset changed: the cached index covers {meta.get('num_virtual')} samples, the dataset now has {num_virtual}"
+    if not _fingerprint_matches(meta, reader_fingerprint, os.path.join(src, _META_NAME)):
+        changed = sorted(key for key, value in (reader_fingerprint or {}).items() if meta.get(key) != value)
+        return f"the dataset changed: {', '.join(changed) or 'the reader fingerprint'} differ from the cached index"
+    return None
+
+
+_KEY_NAME = "key.json"
+
+
+def _write_key_fields(cache_dir: str, key_fields: dict[str, Any]) -> None:
+    """``<cache_dir>/key.json`` once, atomically (several builders may race; they write the same content)."""
+    path = os.path.join(cache_dir, _KEY_NAME)
+    if os.path.exists(path):
+        return
+    os.makedirs(cache_dir, exist_ok=True)
+    tmp = f"{path}.tmp.{socket.gethostname()}.{os.getpid()}"
+    with open(tmp, "w") as f:
+        json.dump(key_fields, f, sort_keys=True, indent=2)
+    os.replace(tmp, path)
+
+
+def _key_miss_reason(cache_dir: str, key_fields: dict[str, Any] | None) -> str:
+    """No entry for this key: compare ``key_fields`` with the ``key.json`` of every other key under the same base."""
+    base = os.path.dirname(os.path.normpath(cache_dir))
+    key = os.path.basename(os.path.normpath(cache_dir))
+    try:
+        others = sorted(name for name in os.listdir(base) if os.path.isdir(os.path.join(base, name)))
+    except OSError:
+        others = []
+    if not others:
+        return f"no cached index for key {key} under {base}: nothing is cached there yet"
+    best: tuple[int, str, list[str]] | None = None
+    for name in others:
+        try:
+            with open(os.path.join(base, name, _KEY_NAME)) as f:
+                theirs = json.load(f)
+        except (OSError, ValueError):
+            continue
+        ours = json.loads(json.dumps(key_fields or {}, sort_keys=True))
+        differ = sorted(k for k in set(ours) | set(theirs) if ours.get(k) != theirs.get(k))
+        changes = [f"{k} {_short(theirs.get(k))} -> {_short(ours.get(k))}" for k in differ]
+        if best is None or len(differ) < best[0]:
+            best = (len(differ), name, changes)
+    if best is None or key_fields is None:
+        return f"no cached index for key {key} under {base}; {len(others)} other key(s) cached there"
+    return (
+        f"no cached index for key {key} under {base}; the closest cached key {best[1]} differs in {'; '.join(best[2])}"
+    )
+
+
+def _short(value: Any, limit: int = 120) -> str:
+    text = json.dumps(value, sort_keys=True)
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _staged_summary(shm_dir: str, root: str) -> str:
+    """``<batches> batches, <GB> GB staged to <root>`` of a staged epoch (empty when nothing was staged)."""
+    try:
+        offsets = np.load(os.path.join(shm_dir, _OFFSETS_NAME), mmap_mode="r")
+        size = os.path.getsize(os.path.join(shm_dir, _FLAT_NAME)) + offsets.nbytes
+    except (OSError, ValueError):
+        return ""
+    return f"{offsets.shape[0] - 1:,} batches, {size / 1024**3:.1f} GB staged to {root}"
 
 
 def _stage_arrays_to_shm(shm_dir: str, *, flat: np.ndarray, offsets: np.ndarray) -> None:

@@ -199,7 +199,7 @@ def test_compiled_gated_update_on_bucket_views_is_bitwise_eager_and_compiles_onc
 
     def old_style():  # the compile with automatic dynamic shapes / offsets
         own = types.FunctionType(_gated_update.__code__.replace(), _gated_update.__globals__, "_gated_update")
-        return torch.compile(own)
+        return torch.compile(own, options={"triton.autotune_pointwise": False})  # the same kernel choice as _gated_fn
 
     dev = torch.device("cuda")
     shapes = [(64, 8), (5,), (33, 7), (1,), (16, 16), (3, 5, 2)] * 3
